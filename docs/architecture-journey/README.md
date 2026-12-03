@@ -2,6 +2,12 @@
 
 E2A did not start as a technology survey. It started from a question: **which architectural responsibilities of a well-run enterprise system survive a change of runtime, and which ones change fundamentally?** Three runtimes are compared here: a managed enterprise application server (SAP's ABAP stack, from its public documentation), independently deployed cloud services (Spring Boot, FastAPI) and an LLM-driven agent.
 
+## Why I wrote this
+
+I spent years applying one set of principles to enterprise transaction processing: one owner for each fact, rules that refuse a bad change before it is saved, one effect per request, and a trail that explains what happened. My question was never "how do I translate one framework into another". It was whether those principles were still *useful* when the runtime, the infrastructure, the language and the consumer all changed, and the consumer became a model that chooses its own actions.
+
+Most of what I built to find out are spikes and small projects, on synthetic data. I used AI assistants heavily to explore unfamiliar ground, and I checked what they produced against the principles above rather than the other way round. That question is why E2A exists, and these documents are my attempt to answer it with reasoning, code and evidence, including where the answer is "not established".
+
 This series is the reasoning behind the framework. The code, tests and cloud drills are the evidence; start with the [E2A README](../../README.md) if you want those first.
 
 | # | Document | What it answers |
