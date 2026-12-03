@@ -344,6 +344,8 @@ The cross-runtime comparison that contributed to the framework remains useful wh
 
 > The point of the mapping is architectural continuity, not literal equivalence.
 
+**Go deeper:** the [architecture journey](docs/architecture-journey/README.md) explains which responsibilities stay invariant across runtimes and which change fundamentally ([invariants](docs/architecture-journey/01-invariants-across-runtimes.md)), what changes when the consumer is an LLM ([deterministic to probabilistic](docs/architecture-journey/02-deterministic-to-probabilistic.md)), and how the framework emerged from the spikes ([the journey](docs/architecture-journey/03-journey.md)). It uses public SAP concepts only and makes no production claim.
+
 ---
 
 ## 7. NFR-First Development Sequence

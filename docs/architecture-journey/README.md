@@ -1,0 +1,21 @@
+# Architecture journey: enterprise invariants across runtimes
+
+E2A did not start as a technology survey. It started from a question: **which architectural responsibilities of a well-run enterprise system survive a change of runtime, and which ones change fundamentally?** Three runtimes are compared here: a managed enterprise application server (SAP's ABAP stack, from its public documentation), independently deployed cloud services (Spring Boot, FastAPI) and an LLM-driven agent.
+
+This series is the reasoning behind the framework. The code, tests and cloud drills are the evidence; start with the [E2A README](../../README.md) if you want those first.
+
+| # | Document | What it answers |
+|---|---|---|
+| 1 | [Invariants across runtimes](01-invariants-across-runtimes.md) | What stays the same, what changes, and where the correspondence stops. The technical centrepiece. |
+| 2 | [From deterministic to probabilistic](02-deterministic-to-probabilistic.md) | What an LLM-driven consumer changes, and what must stay deterministic. |
+| 3 | [The journey: spikes, frameworks, completed projects](03-journey.md) | How the framework emerged, what was rebuilt on it, and what is and is not validated. |
+
+## Scope and honesty
+
+- **Public concepts only.** SAP is referred to through its publicly documented concepts (ABAP RESTful Application Programming Model, CDS, behavior definitions, actions, determinations, validations; BOPF; the update-task and commit model). Nothing here describes any employer's internal systems, code or practices.
+- **Architectural validation, not production experience.** Everything built on E2A runs on synthetic data, on non-production workloads. Where a repository states a result (a recovery time, a pass rate), the document links to it.
+- **Correspondence, not identity.** A SAP determination is not an event handler, and a business object is not a microservice boundary. Each mapping says where it breaks.
+
+## The names used
+
+Frameworks: [E2A](https://github.com/subhamviky/e2a-framework) (runtime), [A2C/G2C/P0](https://github.com/subhamviky/a2c-framework) (generation), [e2a-managed-providers](https://github.com/subhamviky/e2a-managed-providers) (model providers), [capability-oriented-dsa](https://github.com/subhamviky/capability-oriented-dsa) (deterministic algorithms). Projects: [financial-settlement-platform](https://github.com/subhamviky/financial-settlement-platform), [payment-reconciliation-engine](https://github.com/subhamviky/payment-reconciliation-engine), [order-to-cash-agentic-ai](https://github.com/subhamviky/order-to-cash-agentic-ai), [enterprise-finance-genai-assistant](https://github.com/subhamviky/enterprise-finance-genai-assistant).
