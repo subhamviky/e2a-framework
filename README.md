@@ -73,6 +73,8 @@ registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -D
 
 ## 1. Origin — From Architectural Spikes to E2A
 
+> **The reasoning behind this origin** is written up in the [architecture journey](docs/architecture-journey/README.md): why I asked which enterprise responsibilities survive a change of runtime, a worked example of one operation in three runtimes, and what is and is not validated.
+
 E2A did not start as a top-down attempt to invent an Agentic AI framework.
 
 It emerged from architectural spike work used to test whether enterprise-grade reliability and transaction-integrity patterns could survive the transition into cloud-native distributed systems and Agentic AI runtimes.
