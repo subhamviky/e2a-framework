@@ -40,7 +40,11 @@ You cannot unit-test a distribution, so E2A evaluates it as one.
 
 Results from the assistant's scenarios on its own synthetic data (5 trials each, in the [evaluation report](https://github.com/subhamviky/enterprise-finance-genai-assistant/blob/main/docs/EVALUATION_REPORT.md)): Gemini 3.5 Flash Lite passed 30 of 30 on six scenarios. Gemma 4 26B passed 30 of 35; on the investigation scenario it exceeded the assistant's latency limit and the assistant fell back, safely, with no wrong fact stated. Gemma 4 31B was not evaluated because the provider's model was overloaded when it was probed. These are comparisons on a small synthetic set, not a ranking of the models.
 
-## 5. What this does not claim
+## 5. Established responsibilities and their agentic extensions
+
+An LLM-driven system extends familiar engineering responsibilities and adds new ones: remote invocation becomes model invocation, queries become retrieval, operations become tools, orchestration becomes agent workflows, regression tests gain evaluations. The mapping, with what is genuinely new in each row, is in [document 4, section 4](04-production-engineering-transferability.md#4-agentic-ai-extends-the-same-responsibilities). Evaluations extend conventional unit, integration and contract tests; they do not replace them.
+
+## 6. What this does not claim
 
 - That an agent is safe because rules surround it. The rules bound what an agent can *do*; they do not make what it *says* correct, which is why answers are checked against tool facts and the gate keeps red-team cases.
 - That the evaluation covers real customers, real data or adversaries beyond the written red-team set.

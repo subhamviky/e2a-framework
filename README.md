@@ -346,7 +346,7 @@ The cross-runtime comparison that contributed to the framework remains useful wh
 
 > The point of the mapping is architectural continuity, not literal equivalence.
 
-**Go deeper:** the [architecture journey](docs/architecture-journey/README.md) explains which responsibilities stay invariant across runtimes and which change fundamentally ([invariants](docs/architecture-journey/01-invariants-across-runtimes.md)), what changes when the consumer is an LLM ([deterministic to probabilistic](docs/architecture-journey/02-deterministic-to-probabilistic.md)), and how the framework emerged from the spikes ([the journey](docs/architecture-journey/03-journey.md)). It uses public SAP concepts only and makes no production claim.
+**Go deeper:** the [architecture journey](docs/architecture-journey/README.md) explains which responsibilities stay invariant across runtimes and which change fundamentally ([invariants](docs/architecture-journey/01-invariants-across-runtimes.md)), what changes when the consumer is an LLM ([deterministic to probabilistic](docs/architecture-journey/02-deterministic-to-probabilistic.md)), and how the framework emerged from the spikes ([the journey](docs/architecture-journey/03-journey.md)). It uses public concepts only and makes no production claim; the [operational mapping](reference/mapping-tables.md#operational-engineering-mapping) covers background jobs, asynchronous decoupling, scheduling, capacity and recovery, with an evidence tag on every row.
 
 ---
 
@@ -623,14 +623,15 @@ Each project started as a discovery spike and was later rebuilt by consuming the
 | [Financial Settlement Platform](https://github.com/subhamviky/financial-settlement-platform) | Saga, idempotency, double entry and messaging across three Java services (Spring Boot, Kafka, Redis, PostgreSQL) | One Java 21 service on the **Deterministic CQRS profile** (ledger, saga with compensation, transactional outbox, versioned event contract, ledger adjustments) and a Python **E2A agent** that audits outcomes with policy retrieval · Azure Terraform |
 | [Payment Reconciliation Engine](https://github.com/subhamviky/payment-reconciliation-engine) | Serverless idempotency, asynchronous processing and DLQ on AWS, with agent routing planned | Matching on governed **DSA** operations, one DynamoDB transaction per match, an **E2A agent** that proposes and rules that decide, write-offs posted to the settlement ledger · AWS Terraform applied to a moto server in CI |
 | [Order-to-Cash Agentic AI](https://github.com/subhamviky/order-to-cash-agentic-ai) | A multi-agent design (LangGraph, Bedrock, OpenSearch) with policy-as-code | Five **E2A agents** in one `BaseWorkflow`, governed tools with typed outcomes against the two other projects, hybrid RAG, MCP, human approval, an **AI-DLC release gate** · GCP Terraform · the `landscape-demo` that runs all three together |
+| [Enterprise Finance GenAI Assistant](https://github.com/subhamviky/enterprise-finance-genai-assistant) | No spike: built on the frameworks from the start | Scaffolded by `aidlc-build`, then a governed assistant over the other three: intent by rules, tools with typed outcomes, per-tenant policy, human approval that survives a restart, a release gate; deployed with the three services to a real Google Cloud project and evaluated with live models |
 
-All three were scaffolded by the AI-DLC pipeline (P0 + G2C + A2C) from one request file per service; the untouched scaffolds are kept on their `aidlc/*` branches.
+The first three were scaffolded by the AI-DLC pipeline (P0 + G2C + A2C) from one request file per service; the untouched scaffolds are kept on their `aidlc/*` branches.
 
 | Library | Stack | Patterns |
 |---|---|---|
 | [Capability-Oriented DSA](https://github.com/subhamviky/capability-oriented-dsa) | Python (no runtime dependencies) | Single governed entry point, declared operations, ordered configuration, request-scoped identifiers at small scale; replay protection for sequential retries only. Used by the reconciliation engine (matching) and the O2C assistant (re-ranking). |
 
-> **Evidence discipline:** These projects are architecture R&D and reference implementations. Their CI verifies tests, contracts, Terraform plans (and, for the reconciliation engine, an apply against a local AWS emulator) and a cross-project demo; they use a simulated model and are not deployed. They demonstrate architectural feasibility and implementation patterns; they should not be described as production validation unless a specific repository provides explicit evidence of that status.
+> **Evidence discipline:** These projects are architecture R&D and reference implementations on synthetic data. Their CI verifies tests, contracts, Terraform plans (and, for the reconciliation engine, an apply against a local AWS emulator) and a cross-project demo, on a simulated model. The Google Cloud landscape (settlement, reconciliation, order-to-cash and the finance assistant built on E2A) was also deployed to a real Google Cloud project and exercised with a live Gemini model, recovery drills and multi-trial model evaluations on 25 November 2026 and after; that is architectural validation on non-production workloads. None of it is commercial production experience, real customer adoption or sustained AI operations, and none of it should be described as production validation.
 
 ---
 
@@ -649,6 +650,17 @@ Repository documentation uses the following vocabulary deliberately:
 | **Directional design** | Extension or hypothesis under architectural exploration |
 
 This keeps architectural intent, implementation evidence, and future direction separate.
+
+### Evidence categories
+
+Separately from the classifications above, the architecture journey documents distinguish four kinds of evidence, and no claim should be stronger than its category:
+
+| Evidence | Meaning |
+|---|---|
+| Professional production experience | Engineering responsibilities actually handled in commercial enterprise environments (stated at profile level, not documented here) |
+| Transferable architectural reasoning | First-principles correspondence between established and newer mechanisms |
+| Independent implementation validation | Code, automated tests, synthetic workloads, cloud deployment and live-model evaluation in these repositories |
+| Unvalidated production characteristics | Commercial cloud scale, real customer adoption and sustained AI production operation: not claimed |
 
 ---
 
@@ -672,6 +684,7 @@ If those answers do not justify additional infrastructure or abstractions, prefe
 
 - 📄 [E2A Framework document](docs/Subham_Gupta_E2A_Enterprise_Agentic_Framework.pdf)
 - [`reference/mapping-tables.md`](reference/mapping-tables.md) — cross-runtime architectural mapping
+- [`docs/architecture-journey/`](docs/architecture-journey/README.md) — the reasoning behind the mappings, including [production engineering transferability](docs/architecture-journey/04-production-engineering-transferability.md)
 - [`reference/nfr-first-sequence.md`](reference/nfr-first-sequence.md) — NFR-first engineering sequence
 - [`reference/calibration-principle.md`](reference/calibration-principle.md) — financial-integrity calibration
 

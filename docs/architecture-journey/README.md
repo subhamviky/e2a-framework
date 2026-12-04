@@ -15,8 +15,11 @@ This series is the reasoning behind the framework. The code, tests and cloud dri
 | 1 | [Invariants across runtimes](01-invariants-across-runtimes.md) | What stays the same, what changes, and where the correspondence stops. The technical centrepiece. |
 | 2 | [From deterministic to probabilistic](02-deterministic-to-probabilistic.md) | What an LLM-driven consumer changes, and what must stay deterministic. |
 | 3 | [The journey: spikes, frameworks, completed projects](03-journey.md) | How the framework emerged, what was rebuilt on it, and what is and is not validated. |
+| 4 | [Production engineering transferability](04-production-engineering-transferability.md) | The operational side: background jobs, asynchronous decoupling, scheduling, capacity, concurrency, recovery. Where each carries over, where it stops, and whether it is implemented here. |
 
 ## Scope and honesty
+
+Four kinds of evidence are kept apart throughout: professional production experience (stated at profile level), transferable architectural reasoning, independent implementation validation (code, tests, a real cloud deployment, live-model evaluations on synthetic data) and unvalidated production characteristics, which are not claimed. See [document 4](04-production-engineering-transferability.md).
 
 - **Public concepts only.** SAP is referred to through its publicly documented concepts (ABAP RESTful Application Programming Model, CDS, behavior definitions, actions, determinations, validations; BOPF; the update-task and commit model). Nothing here describes any employer's internal systems, code or practices.
 - **Architectural validation, not production experience.** Everything built on E2A runs on synthetic data, on non-production workloads. Where a repository states a result (a recovery time, a pass rate), the document links to it.

@@ -74,7 +74,11 @@ Each row names an invariant, the E2A piece that carries it, a test or run that e
 | Inside one service a failed change leaves nothing half-posted; across services a failed call leaves a recorded, recoverable state | Local transaction in the owner; claims, typed outcomes (`PENDING`), replay with the same key, and reconciliation across services | The failure matrix in CI, and the real-cloud drills (ledger VM stopped, Pub/Sub paused, a deliberately broken release) with measured recovery in the [platform-leverage document](https://github.com/subhamviky/enterprise-finance-genai-assistant/blob/main/docs/engineering/product/platform-leverage.md) | Global atomic rollback across services, which does not exist: a sequence can be left partly done until it is replayed, compensated or reconciled. Each drill is a single run, not a distribution |
 | Who did what is recoverable | Correlation id; identity at ingress; change records | Trace checks and the engineering records (post-incident reviews, ADRs) | Tamper-evident audit storage |
 
-## 5. How to use this when reading the code
+## 5. The operational side
+
+The table above is application-level. Background jobs, asynchronous decoupling, work partitioning, capacity, concurrency control, scheduling and delivery are compared in the [operational mapping](../../reference/mapping-tables.md#operational-engineering-mapping), with the reasoning in [document 4](04-production-engineering-transferability.md).
+
+## 6. How to use this when reading the code
 
 - Start from a responsibility in the table, find the `Base*` class that carries it, then open the test named in section 4.
 - When a mapping surprises you, section 3 usually explains why the code is shaped the way it is.
