@@ -724,6 +724,10 @@ TRACE + AUDIT + MEASURE BUSINESS RESULT
 
 ---
 
+## Engineering constitution
+
+[`docs/constitution.md`](docs/constitution.md) indexes the principles every E2A-based application inherits (governed lifecycle, evidence before release, explicit request context, ports over providers, deterministic confirmation, idempotent effects, reconciliation of unknown outcomes, authorization outside the model, verified identity). Each principle points to the mechanism that enforces it and the tests that exercise it, and `tests/test_constitution.py` fails if a link goes stale. Two candidate principles are listed as not adopted because nothing enforces them yet.
+
 ## Agent skills
 
 Eight advisory, read-only [agent skills](skills/README.md) turn the design rules in this repository into reusable procedures: governed agents, replay-safe execution, the base-class contract, config-driven behaviour, ports and adapters, enterprise-to-cloud mapping, the NFR-first sequence, and release gates and evidence. They approve nothing and call no live system. An initial activation check (one run per prompt, one host and model) is recorded in [skills/EVALUATION.md](skills/EVALUATION.md); the quality of their advice is not validated. The rules themselves are enforced by the framework's conformance kit and tests, not by the skills.
