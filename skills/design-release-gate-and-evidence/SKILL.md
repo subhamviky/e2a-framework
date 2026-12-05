@@ -39,6 +39,6 @@ description: Design or review a release gate and the evidence it relies on, incl
 - [An evaluation report that keeps evidence kinds apart (reference assistant)](https://github.com/subhamviky/enterprise-finance-genai-assistant/blob/main/docs/EVALUATION_REPORT.md)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The gate is implemented and used in the reference applications, and the evaluation report applies the evidence labels described here; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The gate is implemented and used in the reference applications, and the evaluation report applies the evidence labels described here; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "What should block this release?"; "Can we say model A is better than model B from these runs?" Prompts that should not: "Deploy this."; "Summarize the changelog."

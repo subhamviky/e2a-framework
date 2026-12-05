@@ -40,6 +40,6 @@ description: Design or review a retriable operation or asynchronous consumer so 
 - Idempotency store contract and claim states: `BaseIdempotencyStore` in [`reference/e2a/ports.py`](../../reference/e2a/ports.py); consumer: `IdempotentConsumer` in [`reference/e2a/messaging.py`](../../reference/e2a/messaging.py)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The guidance rests on documented E2A design, on the port contract suite and concurrency smoke tests in this repository, and on drills recorded in the reference applications; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The guidance rests on documented E2A design, on the port contract suite and concurrency smoke tests in this repository, and on drills recorded in the reference applications; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "This consumer got the same message twice and posted twice. How should I design it?"; "Is it safe to retry this payment call after a timeout?" Prompts that should not: "Explain what an agent is."; "Tune this query."

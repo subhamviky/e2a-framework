@@ -39,6 +39,6 @@ description: Design or review a base class and its subclasses so the base owns t
 - [Invariants across runtimes](../../docs/architecture-journey/01-invariants-across-runtimes.md)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The guidance rests on E2A's documented lifecycle and on the conformance kit and contract tests in this repository, which enforce the rules; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The guidance rests on E2A's documented lifecycle and on the conformance kit and contract tests in this repository, which enforce the rules; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "Which parts of this agent base class should subclasses be allowed to override?"; "Is it OK to add a public helper on the subclass?" Prompts that should not: "Should we extract this into a library?"; "What timeout should we use?"

@@ -37,6 +37,6 @@ description: Plan a build so that non-functional requirements are architecture i
 - [The calibration principle](../../reference/calibration-principle.md), for matching control weight to risk
 
 ## Evidence
-Proposed skill behavior (unvalidated). The sequence is documented, and the reference applications were built in this order with the controls verified in CI; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The sequence is documented, and the reference applications were built in this order with the controls verified in CI; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "Plan this new service so reliability and security aren't left to the end."; "We have no metrics or retry limits yet. Where do we start?" Prompts that should not: "Write the business rules for pricing."; "Rename this module."
