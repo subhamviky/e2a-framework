@@ -20,7 +20,7 @@ Portable, read-only skills that explain how to design and review with E2A. Relat
 - Skills here are advisory: they design and review, and never act on a system. They hold no credentials, call no services and ship no scripts.
 
 ## Evidence labels
-Each skill says which kind of evidence stands behind it: documented implementation; CI, emulator or simulated evidence; reported live synthetic evidence; or **proposed skill behaviour (unvalidated)**. All skills are currently the last kind: the activation checks have not been run yet. Results will be recorded in `skills/EVALUATION.md` when they are.
+Each skill says which kind of evidence stands behind it: documented implementation; CI, emulator or simulated evidence; reported live synthetic evidence; or **proposed skill behaviour (unvalidated)**. All skills are currently the last kind: an initial activation check has been run and is recorded in [EVALUATION.md](EVALUATION.md); the quality of the advice has not been validated.
 
 ## Install on Claude Code
 Claude Code reads skills from `.claude/skills/<name>/SKILL.md` (project) or `~/.claude/skills/<name>/SKILL.md` (personal), not from a repository-root `skills/` folder. Keep this folder as the single source and link it:

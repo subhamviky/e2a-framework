@@ -37,6 +37,6 @@ description: Decide what belongs in configuration versus code, and design how co
 - [Explicit, request-scoped execution context](../../README.md#44-explicit-request-scoped-execution-context)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The guidance rests on E2A's documented configuration registry and its tests in this repository; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The guidance rests on E2A's documented configuration registry and its tests in this repository; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "Should this retry count be a setting?"; "How should per-tenant overrides work without letting a tenant change its own identity?" Prompts that should not: "Which cloud region should we use?"; "Review this SQL."

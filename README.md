@@ -724,6 +724,10 @@ TRACE + AUDIT + MEASURE BUSINESS RESULT
 
 ---
 
+## Agent skills
+
+Eight advisory, read-only [agent skills](skills/README.md) turn the design rules in this repository into reusable procedures: governed agents, replay-safe execution, the base-class contract, config-driven behaviour, ports and adapters, enterprise-to-cloud mapping, the NFR-first sequence, and release gates and evidence. They approve nothing and call no live system. An initial activation check (one run per prompt, one host and model) is recorded in [skills/EVALUATION.md](skills/EVALUATION.md); the quality of their advice is not validated. The rules themselves are enforced by the framework's conformance kit and tests, not by the skills.
+
 ## Author
 
 **Subham Gupta**

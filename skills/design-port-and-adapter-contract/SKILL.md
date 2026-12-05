@@ -37,6 +37,6 @@ description: Design or review a portable contract between application code and a
 - [Provider capability matrix](https://github.com/subhamviky/e2a-managed-providers/blob/main/docs/CAPABILITY_MATRIX.md) and [what remains unverified](https://github.com/subhamviky/e2a-managed-providers/blob/main/docs/CHALLENGES.md)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The ports, the contract suite and the adapters tested on emulators are in this and the provider repositories, and the provider documents say which profiles have run live; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The ports, the contract suite and the adapters tested on emulators are in this and the provider repositories, and the provider documents say which profiles have run live; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "What must a new message-broker adapter prove before we use it?"; "Is our interface too tied to one cloud's API?" Prompts that should not: "Which model is best?"; "Fix this adapter's typo."

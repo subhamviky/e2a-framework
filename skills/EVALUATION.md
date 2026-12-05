@@ -61,4 +61,6 @@ Prompts that should activate nothing, for reference:
 
 ## Re-running
 
-The prompt set and runner are not part of this repository yet. To repeat the check, install the skills as described in `skills/README.md`, run each prompt headless with only the `Skill` tool enabled, and record which skills load.
+The prompt set and runner are in [`evaluation/`](evaluation/README.md). The results above came from the same 20 prompts and the same method (one run per prompt, `Skill` tool only, all 14 skills installed together); the runner was tidied to take the skills directories as arguments after the run, with the same command line otherwise.
+
+The committed runner was then run once more against the final skill texts on the same host and model. The outcome was the same: 14 of 14 positive prompts matched, no irrelevant prompt loaded a skill, A02 loaded nothing and A01 was again a miss. That is two runs per prompt, still one host and model.

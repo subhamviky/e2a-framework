@@ -37,6 +37,6 @@ description: Map a mechanism of an established enterprise runtime (background jo
 - [Multi-cloud architecture](../../README.md#16-multi-cloud-architecture)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The mapping, the tags and the worked reasoning are in the documents above, and several rows are implemented in the reference applications; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The mapping, the tags and the worked reasoning are in the documents above, and several rows are implemented in the reference applications; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "We run nightly jobs in parallel work packages today. What do we need in the cloud?"; "Can I rely on the queue to keep these calls in order?" Prompts that should not: "Which region is cheapest?"; "Write the Terraform for a bucket."

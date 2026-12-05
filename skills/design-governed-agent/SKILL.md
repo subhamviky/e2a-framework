@@ -40,6 +40,6 @@ description: Design or review an LLM agent or workflow so that the model propose
 - [From deterministic to probabilistic](../../docs/architecture-journey/02-deterministic-to-probabilistic.md)
 
 ## Evidence
-Proposed skill behavior (unvalidated). The guidance rests on documented E2A design and on code and tests in this repository; the skill itself has not yet been evaluated on an agent host.
+Proposed skill behavior (unvalidated). The guidance rests on documented E2A design and on code and tests in this repository; an initial activation check on one host and model has been run (see [the evaluation](../EVALUATION.md)), but the quality of the advice has not been validated.
 
 Example prompts that should activate it: "Review this agent design: can the model post a refund directly?"; "Where should approval live in this workflow?" Prompts that should not: "Which model is cheapest?"; "Write the SQL for this report."
