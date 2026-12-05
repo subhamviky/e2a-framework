@@ -36,3 +36,7 @@ Other hosts that follow the same format may need their own setting. Details diff
 `python tools/validate_skills.py` verifies structure only: valid metadata, required sections, links that resolve, no secrets, no copied amounts. It runs in the test suite. It does not show that an agent activates or follows a skill.
 
 Each `SKILL.md` has the sections: When to use, When not to use, Procedure, Boundaries, References, Evidence.
+
+## Evaluation
+
+Activation results from a first matrix run (n=1, one host and model) are in [EVALUATION.md](EVALUATION.md). Answer quality is still unvalidated.
