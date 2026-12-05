@@ -1,0 +1,32 @@
+# Skills
+
+Portable, read-only skills that explain how to design and review with E2A. Each skill is a folder with a `SKILL.md`
+(the [Agent Skills format](https://agentskills.io/specification): `name`, `description`, then instructions).
+
+| Skill | Use it to | Output |
+|---|---|---|
+| [`design-governed-agent`](design-governed-agent/SKILL.md) | design or review an agent or workflow so the model proposes and code authorizes, executes and confirms | responsibility map, contracts, governance stages, failure paths |
+| [`design-replay-safe-execution`](design-replay-safe-execution/SKILL.md) | design or review a retriable operation or consumer | the invariant, the controls needed, a failure matrix |
+
+## What a skill is and is not here
+- A skill is **procedural knowledge** for an agent or an engineer: when to apply it, what steps to follow, what to refuse, where the authority lives.
+- It is **not** a control. Authorization, tenant identity, approval, claims, ledger rules and tool permissions stay in executable code and its tests. A skill cannot make an instruction non-bypassable.
+- Skills here are advisory: they design and review, and never act on a system. They hold no credentials, call no services and ship no scripts.
+
+## Evidence labels
+Each skill says which kind of evidence stands behind it: documented implementation; CI, emulator or simulated evidence; reported live synthetic evidence; or **proposed skill behaviour (unvalidated)**. All skills are currently the last kind: the activation checks have not been run yet. Results will be recorded in `skills/EVALUATION.md` when they are.
+
+## Install on Claude Code
+Claude Code reads skills from `.claude/skills/<name>/SKILL.md` (project) or `~/.claude/skills/<name>/SKILL.md` (personal), not from a repository-root `skills/` folder. Keep this folder as the single source and link it:
+
+```bash
+mkdir -p ~/.claude/skills
+for d in skills/*/; do ln -sfn "$(pwd)/$d" ~/.claude/skills/"$(basename "$d")"; done
+```
+
+Other hosts that follow the same format may need their own setting. Details differ by host and version; check its documentation.
+
+## Checks
+`python tools/validate_skills.py` verifies structure only: valid metadata, required sections, links that resolve, no secrets, no copied amounts. It runs in the test suite. It does not show that an agent activates or follows a skill.
+
+Each `SKILL.md` has the sections: When to use, When not to use, Procedure, Boundaries, References, Evidence.
