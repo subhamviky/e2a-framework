@@ -1,12 +1,14 @@
 # Skills
 
-Portable, read-only skills that explain how to design and review with E2A. Each skill is a folder with a `SKILL.md`
+Portable, read-only skills that explain how to design and review with E2A. Related skills in [`a2c-framework`](https://github.com/subhamviky/a2c-framework/tree/main/skills) cover abstraction decisions and architecture-to-implementation. Each skill is a folder with a `SKILL.md`
 (the [Agent Skills format](https://agentskills.io/specification): `name`, `description`, then instructions).
 
 | Skill | Use it to | Output |
 |---|---|---|
 | [`design-governed-agent`](design-governed-agent/SKILL.md) | design or review an agent or workflow so the model proposes and code authorizes, executes and confirms | responsibility map, contracts, governance stages, failure paths |
 | [`design-replay-safe-execution`](design-replay-safe-execution/SKILL.md) | design or review a retriable operation or consumer | the invariant, the controls needed, a failure matrix |
+| [`design-base-class-contract`](design-base-class-contract/SKILL.md) | design or review a base class and its hooks: what the base owns, what subclasses fill in | public entry points, protected hooks, rules, enforcement |
+| [`design-config-driven-behavior`](design-config-driven-behavior/SKILL.md) | decide what is configuration versus code and how it resolves | configurable keys, precedence, scope, non-overridable keys |
 
 ## What a skill is and is not here
 - A skill is **procedural knowledge** for an agent or an engineer: when to apply it, what steps to follow, what to refuse, where the authority lives.
