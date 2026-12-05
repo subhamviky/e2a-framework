@@ -9,6 +9,10 @@ Portable, read-only skills that explain how to design and review with E2A. Relat
 | [`design-replay-safe-execution`](design-replay-safe-execution/SKILL.md) | design or review a retriable operation or consumer | the invariant, the controls needed, a failure matrix |
 | [`design-base-class-contract`](design-base-class-contract/SKILL.md) | design or review a base class and its hooks: what the base owns, what subclasses fill in | public entry points, protected hooks, rules, enforcement |
 | [`design-config-driven-behavior`](design-config-driven-behavior/SKILL.md) | decide what is configuration versus code and how it resolves | configurable keys, precedence, scope, non-overridable keys |
+| [`map-enterprise-mechanism-to-cloud`](map-enterprise-mechanism-to-cloud/SKILL.md) | map an enterprise-runtime mechanism to the cloud and show where the correspondence stops | a mapping, guarantee gaps, evidence needed |
+| [`design-port-and-adapter-contract`](design-port-and-adapter-contract/SKILL.md) | design a portable port and what an adapter must prove | the port's guarantees, adapter obligations, contract tests, declared gaps |
+| [`apply-nfr-first-sequence`](apply-nfr-first-sequence/SKILL.md) | plan so that NFRs are enforced and evidenced before business logic | NFR list with enforcement points, evidence and build order |
+| [`design-release-gate-and-evidence`](design-release-gate-and-evidence/SKILL.md) | design a release gate and label the evidence honestly | gate stages, pass criteria, evidence kind, unsupported claims |
 
 ## What a skill is and is not here
 - A skill is **procedural knowledge** for an agent or an engineer: when to apply it, what steps to follow, what to refuse, where the authority lives.
