@@ -53,7 +53,7 @@ Prompts that should activate nothing, for reference:
 
 ## Limits of this evidence
 
-- One host, one model, one run per prompt. A single run does not show the activation rate; the same prompt can behave differently on another run.
+- One host, one model, two runs per prompt (the second on the final skill texts). Two runs do not show the activation rate; the same prompt can behave differently on another run.
 - Prompts were written by the skill author against the skill descriptions, so they are likely easier than real user wording.
 - Only the `Skill` tool was enabled. Activation with a full tool set, or inside a long session, was not tested.
 - Other hosts and models were not tested.
