@@ -49,7 +49,7 @@ SAP TM Charge Management scores HIGH on all three factors:
 
 | SAP TM Mechanism | What It Enforces | Cloud-Native Equivalent |
 |---|---|---|
-| `REF_ELEM_KEY` — business identity key | Deterministic 1:1 charge-to-settlement mapping — revised amounts route as valid updates, never duplicates | Client-supplied `X-Idempotency-Key` + Redis `SETNX` `@Idempotent` AOP |
+| Reference Key — business identity key | Deterministic 1:1 charge-to-settlement mapping — revised amounts route as valid updates, never duplicates | Client-supplied `X-Idempotency-Key` + Redis `SETNX` `@Idempotent` AOP |
 | "Completely Invoiced" gate | Ledger posting blocked until business confirms invoice is final — immutable by contract, not by code | `SettlementState.COMPLETED` as sole pre-condition for ledger write |
 | Dispute Management — first-class workflow | Charge delta mediation as a business process — unblocks final posting without bypassing integrity | RAG-powered CriticAgent / Audit-AI reasoning against policy documents |
 | FI Ledger — write-once source of truth | Finance Ledger is immutable | `UNIQUE INDEX` on `(settlement_id, direction, entry_type)` + reversal-only corrections |
