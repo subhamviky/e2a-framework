@@ -37,7 +37,7 @@ Ask these three questions before deciding where integrity controls live:
 
 | Payment Scenario | Complexity | Appropriate Layer | Pattern Applied |
 |---|---|---|---|
-| SAP TM Charge Management — rate tables, calculation levels, revised carrier invoices, dispute management | VERY HIGH | Business logic | `REF_ELEM_KEY` deterministic mapping, Completely Invoiced gate, first-class Dispute workflow |
+| SAP TM Charge Management — rate tables, calculation levels, revised carrier invoices, dispute management | VERY HIGH | Business logic | Reference Key based deterministic mapping, Completely Invoiced gate, first-class Dispute workflow |
 | Distributed financial settlement — multi-service saga, cross-ledger posting, regulatory reporting | HIGH | Business logic | Saga + compensation, `@Idempotent` AOP, double-entry DB invariant, RAG audit |
 | E-commerce checkout — fixed price, single charge type | MEDIUM | API layer | Idempotency key header, payment gateway dedup, standard retry |
 | SaaS subscription billing — fixed monthly, same account | LOW | Infrastructure layer | SQS message deduplication ID, exactly-once delivery setting |
