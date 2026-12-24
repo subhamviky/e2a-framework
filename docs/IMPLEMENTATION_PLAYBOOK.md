@@ -3032,7 +3032,8 @@ class BaseWorkflow(ABC, _PropagationMixin):
         state['message_log'], state['failed_keys'] = message_log, []
         return state
 
-    def __settle_claim(self, store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config):
+    def __settle_claim(self, store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config,
+                       held=False):
         kw = dict(config=config, tenant_id=tenant_id, owner=owner)
         outcome = self._physical_outcome(state, config)
         if held:
