@@ -2,6 +2,13 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.20.1 • One effect per request, also when a step fails or a workflow waits
+
+Two paths could release a request's key although its posting had gone through. Both are closed, and the tests in `tests/test_step_failure.py` failed before the change.
+
+- **A step that fails after its own posting (E2A-026, #106).** The outcome was stored only after `_act` returned, so a step that posted and then raised an error looked as if nothing had happened, and the next request posted again. The outcome now comes from what `io_modify` recorded, also when `_act` or `_confirm` raises: `COMMITTED` completes the key and a repeat gets `REPLAYED`; `NOT_COMMITTED` leaves it free as before. When the calls of a failed step disagree, the outcome is `UNKNOWN` and the request waits for reconciliation. **Behaviour change:** a step that asks for an approval after its own material call now fails with a clear message, because `resume()` runs a paused step again from its start. Ask before the call, or in a later step.
+- **A repeat while the workflow waits for an approval (E2A-027, #107).** A pause always freed the key. In a workflow of declared steps, when an earlier step has committed, or its outcome is unclear, the key is now held: a repeat gets `RECOVERY_REQUIRED` and starts nothing, only `resume()` continues, and a rejection completes the key so that a repeat gets `REPLAYED`. A pause before any effect frees the key as before. The checkpoint has a new field, `effect`; older checkpoints still resume. An idempotency store must accept `recover=True` in `claim()`, which the port contract already requires.
+
 ## v1.20.0 • One family version, one call for a first agent
 
 - **`create_governed_agent` (experimental):** builds a read-only agent in one call: your code reads the facts, the model explains them, and a required check decides whether the answer is used. It returns an ordinary `BaseAgent`, so the profile, governance engine, tools and workflow connect as before. It offers no step that changes data and no tool loop. `tests/test_governed_agent.py`.
