@@ -2,6 +2,33 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.21.0 • One posting per request, also in Java
+
+The rules that Python has since v1.20.x now hold in e2a-java, which is versioned `1.21.0` (it was 1.11.0). **Python is unchanged**, and `e2a-adapters` stays 1.13.1. Services on e2a-java should upgrade; the points marked "behaviour change" need a look first.
+
+- **The key is settled on what the posting did, not on how the run ended (E2A-030, #110). Behaviour change.** A later step that failed, a failure right after the posting, or a ledger call that timed out freed the key, and the next request posted again. Now `COMMITTED` completes the key, and `UNKNOWN` stops the workflow. A repeat after `UNKNOWN` gets the new status `RECOVERY_REQUIRED` until someone has checked the ledger and settled the key with `complete()` or `fail()`.
+- **An empty field or an unknown outcome text in the ledger's answer is no longer a failure (E2A-031, #111).** A field may be null. An outcome that E2A does not know is `UNKNOWN`.
+- **A posting that did not happen is not reported as completed (E2A-032, #112). Behaviour change.** After a passed deadline, the status is `FAILED` and the key is free. When the ledger answers `NOT_COMMITTED`, the replay now shows that outcome.
+- **Security: a request can no longer approve itself (E2A-033). Behaviour change.** `approval_granted` in the request skipped the approval. The field is now removed. A real approval is an `Approval(step, approvedBy, requestedBy)` that the service passes with `RequestContext.withApproval`; it counts for the named step only, and the requester cannot be the approver. A service that set the field itself must change to this.
+- **A saved CQRS command is not run again (E2A-034, #113).** An answer that is too long or cannot be written, or a cache that is down, freed the key after the save. A repeat now gets the stored status, with `{"result_not_stored": true}` when the answer could not be kept. A cache error is logged as `cache_sync_failed`. An error in `executeOutboxCommit` needs recovery, because the event may be missing; an error in `commitVersioned` stays retryable.
+- **Several retries of a failed key have one winner (E2A-035, #114).** `JpaIdempotencyStore` takes such a key over with one conditional `UPDATE`.
+- **An unmarked step cannot post (E2A-041, #119). Behaviour change.** Without `materialStep()`, the request held no key. The call is now refused, and the message names the step.
+- **Two payments under one key are refused (E2A-042, #120). Behaviour change.** The ledger returned the first result for the second payment. Give each call its own key.
+- **A failed step is failed, whatever `handleError` does (E2A-043, #121).** `state.errors` is written before the hook.
+- **Results of an earlier try do not stick (E2A-044, #122)**, so a retry with the same map works.
+- **A crash no longer blocks a key for ever (E2A-045, #123).** A claim that is older than its lease answers `RECOVERY_REQUIRED`. The lease is 5 minutes; set `e2a.idempotency.lease` in Spring, longer than your slowest command.
+- **A fact that changed does not turn a repeat into a conflict (E2A-046, #124).** The default fingerprint is taken from the request as it came in.
+
+**To upgrade:**
+
+- No database change: `idempotency_record` keeps its columns and gets the status value `UNKNOWN`.
+- An own `IdempotencyStore` still compiles. Implement `requireRecovery`; the default leaves the claim in progress, which also stops a second run.
+- `ClaimStatus` has a new value. Code that treats every unlisted value as claimed must test for `CLAIMED`.
+- Claims from before the upgrade can answer `CONFLICT` when an earlier step had added fields to the state. Nothing is posted twice.
+- An approval that a workflow needs after its first posting cannot be continued in Java yet, because there is no `resume()`. Put that step before the first posting.
+
+Tests: `OneEffectTest`, `AfterTheSaveTest`, `CoreContractTest` and `JpaIdempotencyStoreTest`.
+
 ## v1.20.2 • Nothing lost or repeated after the save
 
 - **A saved write is no longer reported as a conflict (E2A-036, #115), in `e2a-adapters` 1.13.1.** When the answer of DynamoDB or Firestore was lost, the cloud SDK sent the same write again, and the second attempt failed its condition because the first one had worked. The store then said `CONFLICT`, and a caller that loaded the data and decided again applied a debit twice. In the same way an approval could be recorded but refused, and a claim or a lease was denied to its own owner. Every write now stores an id that is new for each call, so the store recognises its own write. This costs one extra field, and one extra read only after a failed condition. Existing data needs no change. If another writer has already replaced the row when the store looks, the answer is still `CONFLICT`. `adapters/tests/test_lost_response.py` covers rows, claims, decisions and leases.

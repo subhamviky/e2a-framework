@@ -23,7 +23,8 @@ import org.springframework.data.domain.Persistable;
 @IdClass(IdempotencyRecord.Key.class)
 public class IdempotencyRecord implements Persistable<IdempotencyRecord.Key> {
 
-    public enum Status { IN_PROGRESS, SUCCEEDED, FAILED }
+    /** UNKNOWN: the outcome must be checked in the system of record. The column holds 12 characters. */
+    public enum Status { IN_PROGRESS, SUCCEEDED, FAILED, UNKNOWN }
 
     @Id
     @Column(name = "tenant_id")
@@ -91,20 +92,11 @@ public class IdempotencyRecord implements Persistable<IdempotencyRecord.Key> {
         this.updatedAt = Instant.now();
     }
 
-    public void fail() {
-        this.status = Status.FAILED;
-        this.updatedAt = Instant.now();
-    }
-
-    public void reclaim() {
-        this.status = Status.IN_PROGRESS;
-        this.updatedAt = Instant.now();
-    }
-
     public String getFingerprint() { return fingerprint; }
     public Status getStatus() { return status; }
     public Integer getHttpStatus() { return httpStatus; }
     public String getResponseBody() { return responseBody; }
+    public Instant getUpdatedAt() { return updatedAt; }
 
     /** Composite primary key. */
     public static class Key implements Serializable {
@@ -117,6 +109,14 @@ public class IdempotencyRecord implements Persistable<IdempotencyRecord.Key> {
         public Key(String tenantId, String idempotencyKey) {
             this.tenantId = tenantId;
             this.idempotencyKey = idempotencyKey;
+        }
+
+        String tenantId() {
+            return tenantId;
+        }
+
+        String idempotencyKey() {
+            return idempotencyKey;
         }
 
         @Override

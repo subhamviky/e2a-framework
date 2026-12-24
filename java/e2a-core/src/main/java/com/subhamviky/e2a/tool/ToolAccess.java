@@ -3,6 +3,8 @@ package com.subhamviky.e2a.tool;
 import com.subhamviky.e2a.core.PhysicalOutcome;
 import com.subhamviky.e2a.core.RequestContext;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -33,9 +35,25 @@ abstract sealed class ToolAccess permits ReadAccess, ModifyAccess {
             throw new ToolDenied("tool '" + name + "' is " + (tool.material() ? "material" : "read-only")
                     + "; it cannot be called through " + (material() ? "io_modify" : "io_read"));
         }
+        Map<String, Object> sent = payload == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(payload));
+        beforeCall(name, sent, idempotencyKey);
+        ToolResult result = send(tool, name, sent, idempotencyKey);
+        afterCall(result);
+        return result;
+    }
+
+    /** Checks of a material call that need the run, before anything is sent. */
+    void beforeCall(String name, Map<String, Object> payload, String idempotencyKey) {
+    }
+
+    void afterCall(ToolResult result) {
+    }
+
+    /** Nothing after {@code tool.execute} may throw: the effect may already be there. */
+    private ToolResult send(ToolService tool, String name, Map<String, Object> payload, String idempotencyKey) {
         Map<String, Object> body;
         try {
-            body = tool.execute(Map.copyOf(payload), ctx, idempotencyKey);
+            body = tool.execute(payload, ctx, idempotencyKey);
         } catch (Exception transportFailure) {
             PhysicalOutcome outcome = material() ? PhysicalOutcome.UNKNOWN : PhysicalOutcome.NOT_COMMITTED;
             return new ToolResult(name, outcome, Map.of("error", String.valueOf(transportFailure.getMessage())));
@@ -44,8 +62,17 @@ abstract sealed class ToolAccess permits ReadAccess, ModifyAccess {
             return new ToolResult(name, PhysicalOutcome.NOT_COMMITTED, body);
         }
         Object reported = body == null ? null : body.get("outcome");
-        PhysicalOutcome outcome = reported == null ? PhysicalOutcome.COMMITTED : PhysicalOutcome.valueOf(reported.toString());
-        return new ToolResult(name, outcome, body);
+        return new ToolResult(name, reported == null ? PhysicalOutcome.COMMITTED : outcomeOf(reported), body);
+    }
+
+    /** An outcome that cannot be read proves nothing, so it is UNKNOWN. */
+    private static PhysicalOutcome outcomeOf(Object reported) {
+        for (PhysicalOutcome known : PhysicalOutcome.values()) {
+            if (known == reported || known.name().equals(reported)) {
+                return known;
+            }
+        }
+        return PhysicalOutcome.UNKNOWN;
     }
 
     RequestContext ctx() {

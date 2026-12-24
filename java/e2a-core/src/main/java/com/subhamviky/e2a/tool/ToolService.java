@@ -19,7 +19,8 @@ public interface ToolService {
      * Run the tool. {@code idempotencyKey} is set for a material call (always) and null for a
      * read. Return the body; throw for a transport failure (a material call becomes UNKNOWN).
      * A material tool reports its outcome with the body key {@code "outcome"} (a
-     * {@link com.subhamviky.e2a.core.PhysicalOutcome} name); absent means COMMITTED.
+     * {@link com.subhamviky.e2a.core.PhysicalOutcome} name); absent means COMMITTED, and any
+     * other text means UNKNOWN.
      */
     Map<String, Object> execute(Map<String, Object> payload, RequestContext ctx, String idempotencyKey) throws Exception;
 }

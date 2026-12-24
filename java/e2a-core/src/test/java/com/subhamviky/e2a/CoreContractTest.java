@@ -1,6 +1,7 @@
 package com.subhamviky.e2a;
 
 import com.subhamviky.e2a.agent.BaseAgent;
+import com.subhamviky.e2a.core.Approval;
 import com.subhamviky.e2a.core.ClaimStatus;
 import com.subhamviky.e2a.core.Deadline;
 import com.subhamviky.e2a.core.GovernanceRefusal;
@@ -254,10 +255,43 @@ class CoreContractTest {
         Map<String, Object> s = new OrderWorkflow().execute(state("buy"), RequestContext.begin("t1"), cfg);
         assertEquals("AWAITING_APPROVAL", s.get("status"));
         assertTrue(pay.keys.isEmpty());
-        Map<String, Object> approved = state("buy");
-        approved.put("approval_granted", true);
-        assertEquals("COMPLETED", new OrderWorkflow().execute(approved, RequestContext.begin("t1"), cfg).get("status"));
+        Map<String, Object> self = state("buy");
+        self.put("approval_granted", true);
+        assertEquals("AWAITING_APPROVAL", new OrderWorkflow().execute(self, RequestContext.begin("t1"), cfg).get("status"));
+        assertTrue(pay.keys.isEmpty(), "a request cannot approve itself");
+        RequestContext wrongStep = RequestContext.begin("t1").withApproval(new Approval("route", "ravi", "asha"));
+        assertEquals("AWAITING_APPROVAL", new OrderWorkflow().execute(state("buy"), wrongStep, cfg).get("status"));
+        RequestContext approved = RequestContext.begin("t1").withApproval(new Approval("act", "ravi", "asha"));
+        Map<String, Object> done = new OrderWorkflow().execute(state("buy"), approved, cfg);
+        assertEquals("COMPLETED", done.get("status"));
+        assertEquals("ravi", done.get("approved_by"));
+        assertEquals("REPLAYED", new OrderWorkflow().execute(state("buy"), approved, cfg).get("status"));
         assertEquals(1, pay.keys.size());
+    }
+
+    @Test
+    void anApprovalNeedsAnApproverWhoIsNotTheRequester() {
+        assertThrows(GovernanceRefusal.class, () -> new Approval("act", "asha", "asha"));
+        assertThrows(GovernanceRefusal.class, () -> new Approval("act", "ravi", null));
+        assertThrows(IllegalArgumentException.class, () -> new Approval(" ", "ravi", "asha"));
+    }
+
+    @Test
+    void anOldClaimNeedsRecoveryAndCanBeSettled() throws Exception {
+        InMemoryIdempotencyStore store = new InMemoryIdempotencyStore(Duration.ofMillis(20));
+        assertEquals(ClaimStatus.CLAIMED, store.claim("t", "k", "f").status());
+        assertEquals(ClaimStatus.IN_PROGRESS, store.claim("t", "k", "f").status());
+        Thread.sleep(40);
+        assertEquals(ClaimStatus.RECOVERY_REQUIRED, store.claim("t", "k", "f").status(), "never CLAIMED: the owner may have posted");
+        store.complete("t", "k", 201, "done");
+        assertEquals(ClaimStatus.REPLAY, store.claim("t", "k", "f").status());
+        store.fail("t", "k");
+        assertEquals(ClaimStatus.REPLAY, store.claim("t", "k", "f").status(), "a late fail() cannot free a completed key");
+        store.claim("t", "k2", "f");
+        store.requireRecovery("t", "k2");
+        assertEquals(ClaimStatus.RECOVERY_REQUIRED, store.claim("t", "k2", "f").status());
+        store.fail("t", "k2");
+        assertEquals(ClaimStatus.CLAIMED, store.claim("t", "k2", "f").status(), "settled as not done: free again");
     }
 
     @Test

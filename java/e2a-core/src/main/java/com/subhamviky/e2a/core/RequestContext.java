@@ -11,7 +11,7 @@ import java.util.UUID;
  * passed to every hook (E2A v1.2 design note 02). Immutable: a narrower scope is a copy.
  */
 public record RequestContext(String tenantId, String correlationId, String idempotencyKey, Deadline deadline,
-                             Map<String, Object> settings) {
+                             Map<String, Object> settings, Approval approval) {
 
     public RequestContext {
         if (tenantId == null || tenantId.isBlank()) {
@@ -21,26 +21,36 @@ public record RequestContext(String tenantId, String correlationId, String idemp
         settings = Collections.unmodifiableMap(new LinkedHashMap<>(settings == null ? Map.of() : settings));
     }
 
+    public RequestContext(String tenantId, String correlationId, String idempotencyKey, Deadline deadline,
+                          Map<String, Object> settings) {
+        this(tenantId, correlationId, idempotencyKey, deadline, settings, null);
+    }
+
     public static RequestContext begin(String tenantId) {
         return new RequestContext(tenantId, null, null, null, Map.of());
     }
 
     public RequestContext withIdempotencyKey(String key) {
-        return new RequestContext(tenantId, correlationId, key, deadline, settings);
+        return new RequestContext(tenantId, correlationId, key, deadline, settings, approval);
     }
 
     public RequestContext withCorrelationId(String id) {
-        return new RequestContext(tenantId, id, idempotencyKey, deadline, settings);
+        return new RequestContext(tenantId, id, idempotencyKey, deadline, settings, approval);
     }
 
     public RequestContext withDeadline(Deadline value) {
-        return new RequestContext(tenantId, correlationId, idempotencyKey, value, settings);
+        return new RequestContext(tenantId, correlationId, idempotencyKey, value, settings, approval);
+    }
+
+    /** A second person's approval of one step, from the service's own record of the decision. */
+    public RequestContext withApproval(Approval value) {
+        return new RequestContext(tenantId, correlationId, idempotencyKey, deadline, settings, value);
     }
 
     public RequestContext withSettings(Map<String, ?> values) {
         Map<String, Object> merged = new LinkedHashMap<>(settings);
         merged.putAll(values);
-        return new RequestContext(tenantId, correlationId, idempotencyKey, deadline, merged);
+        return new RequestContext(tenantId, correlationId, idempotencyKey, deadline, merged, approval);
     }
 
     /** A setting of this request; fails, naming it, when absent. */

@@ -8,13 +8,20 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * E2A Deterministic CQRS profile, tier-2 lifecycle (Java realisation of
  * e2a_cqrs_base.BaseOrchestrator; e2a-java since 1.2.2). Routes reads to a query service and writes
  * to a command service behind an atomic idempotency claim. Never calls a model.
+ *
+ * <p>A saved command is never run again (v1.21.0). When its answer cannot be stored, a repeat gets
+ * the stored HTTP status with the body {@code {"result_not_stored": true}}.
  */
 public abstract class BaseOrchestrator {
+
+    private static final Logger logger = LoggerFactory.getLogger(BaseOrchestrator.class);
 
     private final IdempotencyStore store;
     private final ObjectMapper json;
@@ -39,17 +46,40 @@ public abstract class BaseOrchestrator {
                 return CqrsResult.error(409, "Idempotency-Key was already used with a different request");
             case IN_PROGRESS:
                 return CqrsResult.error(409, "A request with this Idempotency-Key is still in progress");
-            default:
+            case CLAIMED:
                 break;
+            default:
+                return CqrsResult.error(409, "The outcome of the first request with this Idempotency-Key is not known; "
+                        + "it must be checked before the request can be repeated");
         }
+        CqrsResult result;
         try {
-            CqrsResult result = runCommand(request);
-            store.complete(ctx.tenantId(), ctx.idempotencyKey(), result.httpStatus(), write(result.body()));
-            return result;
+            result = runCommand(request);
+        } catch (CommandOutcomeUnknown e) {
+            store.requireRecovery(ctx.tenantId(), ctx.idempotencyKey());
+            handleError(e.failure(), request);
+            throw e.failure();
         } catch (RuntimeException e) {
             store.fail(ctx.tenantId(), ctx.idempotencyKey());      // retryable: the client may resend the same key
             handleError(e, request);
             throw e;
+        }
+        storeResult(ctx, result);
+        return result;
+    }
+
+    /** The command is done: nothing that goes wrong here may free the key or fail the request. */
+    private void storeResult(CommandContext ctx, CqrsResult result) {
+        try {
+            store.complete(ctx.tenantId(), ctx.idempotencyKey(), result.httpStatus(), write(result.body()));
+            return;
+        } catch (RuntimeException e) {                             // too long, not serialisable, or the store is down
+            logger.error("result_not_stored: tenant {} correlation {}: {}", ctx.tenantId(), ctx.correlationId(), e.toString());
+        }
+        try {
+            store.complete(ctx.tenantId(), ctx.idempotencyKey(), result.httpStatus(), IdempotencyStore.RESULT_NOT_STORED);
+        } catch (RuntimeException e) {                             // stays in progress; needs recovery after its lease
+            logger.error("claim_not_settled: tenant {} correlation {}: {}", ctx.tenantId(), ctx.correlationId(), e.toString());
         }
     }
 
