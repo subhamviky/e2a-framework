@@ -650,7 +650,7 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `Route` | value | `(name, by, agents, default=None, when=None, stop_if=None, material=False)` | One agent chosen by `state[by]`; no match and no default → `ValueError`. |
 | `Steps` | value | `(*steps)` | Ordered, unique names; `claim_at` = the first material step (else 0). No loops, parallel branches or graphs. |
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
-| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed.. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. |
+| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
 | `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
@@ -735,7 +735,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `_check_semantic_cache` / `_store_semantic_cache` | default (async) | `(messages, …, tenant_id, **kw)` | Hooks; default no cache. |
 | `_acquire_shared_quota` / `_release_shared_quota` | default (async) | `(tokens, tenant_id, config, **kw)` | Optional fleet-wide quota; default admits. |
 | `_format_and_validate_output` | default | `(raw, response_schema, model_id, cached_hit, cid, tenant, config) → dict` | Build payload; tool calls; JSON parse when a schema was requested. |
-| `_redact_sensitive` | default | `(text) → (str, int)` | SSN, Luhn-valid card numbers, bearer tokens → `[REDACTED_BY_E2A_DLP]`. |
+| `_redact_sensitive` | default | `(text) → (str, int)` | SSN, Luhn-valid card numbers, bearer tokens → `[REDACTED_BY_E2A_DLP]`; email addresses only with `dlp_mask_email` (v1.23.0). |
 | `_handle_error` | default | `(error, messages, config, **kw)` | Log `llm_inference_failed`. |
 | `_resolve_param` | default | `(key, config, kwargs)` | `resolve_config(…, scope='BaseLLMAgentService')`. |
 | `_emit_metric` | default | `(kind, name, value, dimensions)` | No-op hook to forward catalogue metrics. |
@@ -766,7 +766,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `_search_index` | hook | `(query_text, query_vector, config, tenant_id, **kw)` | Hybrid BM25 + vector in namespace `{tenant_index_prefix}_{tenant_id}`; kwargs `top_k`, `hybrid_alpha`. |
 | `_rerank` | hook | `(results, config, **kw)` | kwargs `rerank_top_n`. |
 | `_evaluate_answer` | hook | `(answer, config, **kw) → float` | Groundedness / faithfulness score; used by `RAGAgent._evaluate_output()`. |
-| `__embed` | template | `(query, config, **kw)` | Uses `embedding_model`; reference stub returns a placeholder vector. |
+| `_embed_query` | default | `(query, config, **kw)` | The `embedding_model` port; without one `None` (v1.23.0). An index that declares `keyword_search` is then searched by keyword; any other raises a `ValueError`. |
 
 #### BaseIndexingPipeline
 
@@ -796,8 +796,8 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `_build_payload` | hook | `(payload, config, **kw)` | Rest: as-is. MCP: JSON-RPC `tools/call` with `mcp_tool_name`. |
 | `_validate_input` | hook | `(payload, config, **kw) → bool` | Reference: `required_fields` present. |
 | `_resilience_policy` | default | `(config, kwargs) → ResiliencePolicy` | One policy per instance = per dependency. |
-| `_send_request` | default (async) | `(endpoint, body, token, timeout, config, **kw) → dict` | Transport hook (aiohttp/httpx in a subclass); reference stub returns success. |
-| `__http_post` | template (async) | `(endpoint, body, config, **kw)` | Timeout and retries from config; replay-safe only with an idempotency key or `safe_to_retry`; non-replay-safe calls get zero retries; timeout → `{status: UNKNOWN, outcome: UNKNOWN}`; else sets `outcome` from `physical_success`. |
+| `_send_request` | hook (async) | `(endpoint, body, token, timeout, config, **kw) → dict` | Transport hook (aiohttp/httpx in a subclass); no default since v1.22.0. |
+| `__http_post` | template (async) | `(endpoint, body, config, **kw)` | Timeout and retries from config; replay-safe only with an idempotency key or `safe_to_retry`, and for a material tool only when it also declares `honours_idempotency_key` (v1.23.0); non-replay-safe calls get zero retries; timeout → `{status: UNKNOWN, outcome: UNKNOWN}`; else sets `outcome` from `physical_success`. |
 
 #### Tool routing functions
 
@@ -812,7 +812,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `serve` | entry | `(request, config=None, **kw) → dict` | JSON-RPC dispatch: `tools/list`, `tools/call`, else error −32601. |
+| `serve` | entry | `(request, config=None, **kw) → dict` | JSON-RPC dispatch: `initialize`, `ping`, `tools/list` (`{tools: […]}`), `tools/call`, else error −32601. A notification has no answer: `{}` (v1.23.0). |
 | `wrap_api_as_tool` | public | `(handler, tool_name, description, input_schema, config, **kw)` | Register any `BaseToolService` as an MCP tool; no per-tool transport code. |
 | `_list_tools` | default | `(config, **kw) → List[dict]` | `{name, description, inputSchema}` per tool; override for per-tenant visibility. |
 | `_call_tool` | default (async) | `(tool_name, arguments, config, tenant_id, **kw) → dict` | Delegate to `handler.execute()`; MCP content shape; unknown tool → `isError`. |
@@ -1351,7 +1351,7 @@ These were found by reading the reference against this design. O-1 to O-4 were r
 | O-4 | `BaseAgent.run()` raises the latency SLO after the response and any tool side effect. | A slow run whose tool committed is dead-lettered and settled retryable; a redelivery executes the side effect again (reproduced). | Record the breach without raising once `outcome == COMMITTED`, or settle by outcome before failures.  **Status:** Resolved in v1.1.2 (E-3): the breach is recorded in `state['slo_breached']`, not raised. |
 | O-5 | `LLMOnlyAgent.run()` has no governance gate, no `redact_response()` and no latency SLO. | Model-only requests bypass the semantic firewall and egress masking (the gateway's own sanitiser and DLP still apply). | Mirror the `BaseAgent.run()` governance wiring. |
 | O-6 | `_resolve_tool_call()` creates a new `MCPToolService()` per call on the MCP path. | Each MCP call gets a fresh, empty circuit and retry budget, defeating per-dependency resilience. | Use the cached `_get_tool_service(tool, transport='mcp')`. |
-| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. The retrieval SLO is still open. |
+| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. v1.22.0 requires the tenant; v1.23.0 removes the placeholder vector. The retrieval SLO is still open. |
 | O-8 | `BaseToolService.execute()` does not apply `max_latency` (scoped 5.0 s). | Only per-attempt timeouts bound tool calls. | Apply the scoped SLO or document it as per-attempt only. |
 | O-9 | Several registry keys are not read by base classes: `approved_agents`, `approved_tools`, `approved_models`, `max_tokens`, `shadow_mode_enabled`, `shadow_target_pipeline`, `idempotency_store_url`, `rag_top_k`, `hybrid_alpha`, `tool_filter`, `mcp_protocol_version`; some `used_by` texts name retired methods (`__lookup_idempotency_store`). | Allow-lists and shadow mode look enforced but are subclass responsibilities. | Mark them "for subclass use" in the registry or wire them in. |
 | O-10 (resolved in v1.9.0, Section 15.3) | `BaseWorkflow` short-circuit flushes logs locally but does not call `observability_engine`. | Replays and conflicts are invisible in the telemetry backend. | Ship telemetry on the short-circuit path. |
@@ -1389,7 +1389,7 @@ These were found by reading the reference against this design. O-1 to O-4 were r
 
 | Addition | What it is | Design |
 |---|---|---|
-| `e2a.release.ProjectReleaseGate` | A `BasePipeline` whose generic stages work as they are (secret scan, `pytest`, the capacity equation and strict `e2a.conformance`, `compileall`); the domain stages are one hook per case: `_score_case` over `evals/golden.json`, held to `faithfulness_threshold`, and `_probe` over `evals/redteam.json`. A missing set is `NOT_CONFIGURED`, never a silent pass. `python -m e2a.release`. | Note C-04 (D-1) |
+| `e2a.release.ProjectReleaseGate` | A `BasePipeline` whose generic stages work as they are (secret scan, `pytest`, the capacity equation and strict `e2a.conformance`, `compileall`); the domain stages are one hook per case: `_score_case` over `evals/golden.json`, held to `faithfulness_threshold`, and `_probe` over `evals/redteam.json`. A missing set is `NOT_CONFIGURED`; since v1.23.0 the status is then `INCOMPLETE` and the exit code 1, unless `release_gate_allow_missing_evals` is set. `python -m e2a.release`. | Note C-04 (D-1) |
 | e2a-java (`java/`) | The same contracts for Java 21, released with E2A's tag: `e2a-core` (request context, idempotency, accessors, stages, the v1.2 agent lifecycle, declared workflows with one claim), `e2a-cqrs` (the Deterministic CQRS profile), `e2a-spring-jpa` (a JPA idempotency store), `e2a-test` (`AgentContract`). In Java the compiler enforces R1 and R2: entry points are `final`, hooks `protected`. | Note D-01 (G-4) |
 
 The proofs:

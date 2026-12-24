@@ -125,8 +125,8 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
         if self.vector_index is None:
             raise NotImplementedError('implement _search_index, or set vector_index')
         if query_vector is None and not self.vector_index.keyword_search:
-            raise ValueError(f'{type(self).__name__} has no embedding_model, so it cannot search {type(self.vector_index).__name__} '
-                             'by meaning: set embedding_model, implement _embed_query, or declare '
+            raise ValueError(f'{type(self).__name__} has no embedding_model, so it cannot search '
+                             f'{type(self.vector_index).__name__} by meaning: set embedding_model, implement _embed_query, or declare '
                              'keyword_search = True on an index that can search by keyword alone')
         return self.vector_index.search(f'{self.namespace_prefix}_{tenant_id}', query_text, query_vector,
                                         int(kwargs.get('top_k', resolve_config('rag_top_k', config, kwargs))))

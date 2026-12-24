@@ -120,6 +120,18 @@ class ResumeRefused(GovernanceRefusal, PermissionError):
 _APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id')
 
 
+def _content_hash(state: Dict[str, Any]) -> str:
+    """The request without volatile, propagation and bookkeeping fields, as a stable hash."""
+    volatile = {'correlation_id', 'idempotency_key', 'message_log', 'failed_keys', 'deadline',
+                'status', 'response', 'outcome', 'cumulative_tokens_used', 'trace_context',
+                # v1.2: workflow bookkeeping and the approval decision are not request content
+                'steps', 'evaluation', 'refusal', 'checkpoint_id', 'approval_granted', 'approved_by',
+                # v1.9.0: evaluation and the run's path are bookkeeping too
+                'eval_outcome', 'trajectory', 'failure', 'model_refusal'}
+    body = {k: v for k, v in state.items() if k not in volatile}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _snapshot(state: Dict[str, Any]) -> Dict[str, Any]:
     body = {k: v for k, v in state.items() if k not in ('message_log', 'failed_keys')}
     try:
@@ -353,14 +365,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         """Stable hash of the request's business content. The same
         idempotency key with a different fingerprint is a CONFLICT, never a
         replay. Volatile/propagation fields are excluded."""
-        volatile = {'correlation_id', 'idempotency_key', 'message_log', 'failed_keys', 'deadline',
-                    'status', 'response', 'outcome', 'cumulative_tokens_used', 'trace_context',
-                    # v1.2: workflow bookkeeping and the approval decision are not request content
-                    'steps', 'evaluation', 'refusal', 'checkpoint_id', 'approval_granted', 'approved_by',
-                    # v1.9.0: evaluation and the run's path are bookkeeping too
-                    'eval_outcome', 'trajectory', 'failure', 'model_refusal'}
-        body = {k: v for k, v in state.items() if k not in volatile}
-        return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+        return _content_hash(state)
 
     def _replayable_result(self, state, config=None, **kwargs) -> Dict[str, Any]:
         """What a duplicate caller gets back on REPLAY. Taken AFTER egress
@@ -393,7 +398,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         if not isinstance(config.get('checkpoint_store'), BaseCheckpointStore):
             return None
         try:
-            return BaseWorkflow._request_fingerprint(self, state, config)
+            return _content_hash(state)
         except (TypeError, ValueError):         # no stable text form: every pause is its own task
             return None
 

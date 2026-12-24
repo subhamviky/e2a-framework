@@ -124,6 +124,13 @@ Set a binding cost to zero only for a known zero-cost read. The adapter uses the
 earlier request and budget deadlines. Callers that supply the ledger must assign
 tool-call accounting to this boundary for those invocations.
 
+A handler that reserves its own calls, for example one tool call per page, needs
+`CapabilityReadTool(..., reserve_leaf=False)` (v1.23.0). The outer reservation
+then takes no concurrency slot and is not counted as a tool call. It still checks
+the deadline, the depth and the binding's `cost_micros`; set that to zero when
+the inner calls carry the whole cost. A handler that reserves nothing must keep
+the default, or its calls are not counted.
+
 ## Migration and verification
 
 Run `python -m pytest -q tests/test_capability_resolution.py tests/test_governed_capability_resolution.py`.

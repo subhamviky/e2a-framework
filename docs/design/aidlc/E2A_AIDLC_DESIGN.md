@@ -297,7 +297,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `dev_request`, `sdlc_result` | A2C input and returned `DevRequest` (with `critic_report`, `errors`). |
 | `pipeline_report` | `BasePipeline` report from Phase C. |
 | `message_log`, `failed_keys`, `errors` | Telemetry, failure keys, error messages. |
-| `retryable` | v1.9.1, on every failure: whether resending the same request can pass (`e2a.is_retryable`). `False` for an invalid request (`REJECTED_INVALID`), a policy error or refusal that says it is final, and an invalid value, type or permission (a Phase C failure is one). |
+| `retryable` | v1.9.1, on every failure (since v1.23.0 also `False` when G2C or P0 answers `critic_threshold_not_met`, `failed_final`, `conflict` or `recovery_required`): whether resending the same request can pass (`e2a.is_retryable`). `False` for an invalid request (`REJECTED_INVALID`), a policy error or refusal that says it is final, and an invalid value, type or permission (a Phase C failure is one). |
 | `failure` | v1.9.1, when an exception ended the build: `{error, retryable}` (the exception's type). |
 | `build_key`, `generator_key` (alias), `correlation_id`, `trace_id`, `latency_ms` | Identity and timing (`trace_id` = `correlation_id`). |
 
@@ -351,7 +351,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `compensation_delete_orphan_abstract` | `False` | Allows the compensator to delete an orphaned shared abstract class (creating build only). |
 | `a2c_validation_service` | `DevPlatformValidationService()` | Validates the `dev_request` before Phase B. |
 | `governance_engine`, `observability_engine`, `llm_service` | — | E2A engines and the inference gateway. |
-| `static_pipeline` | `AIDLCStaticPipeline()` | Phase C implementation. |
+| `static_pipeline` | — (required) | Phase C implementation: a subclass of `AIDLCStaticPipeline` with its three checks. Without it, or with a check missing, the build is `REJECTED_INVALID` (v1.23.0). |
 | `saga_compensator` | `AIDLCSagaCompensator()` | Compensation implementation. |
 | `build_max_inflight`, `tenant_build_max_inflight` | 4, 2 | Admission caps. |
 | `permit_timeout` | 5.0 s | Admission wait (shared key with the gateway permit). |
@@ -372,7 +372,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `AIDLCPipelineOrchestrator` | Implemented | Tier 2 composing orchestrator; single entry point `execute_pipeline()`. |
 | `_BuildAdmission` | Implemented (internal) | Per-tenant and per-instance build permits with bounded wait. |
 | `_ArtifactRegistryAdapter` | Implemented (internal) | Presents `artifact_store` as the registry G2C expects, in the AI-DLC record schema. |
-| `AIDLCStaticPipeline` | Implemented | `BasePipeline` subclass for Phase C; three real stages, four no-ops. |
+| `AIDLCStaticPipeline` | Implemented | `BasePipeline` subclass for Phase C; three stages that the project implements, four no-ops. |
 | `AIDLCSagaCompensator` | Implemented with hooks | Phase-aware compensation; reference release and opt-in, creator-only orphan deletion by CAS. |
 | `AIDLCPipelineRequest`, `AIDLCPipelineResult`, `PipelineStateRecord` | TypedDict | Data contracts. |
 
@@ -436,9 +436,9 @@ Phase A request construction: `g2c_request = harness + {scaffold: context} + pro
 
 | Hook | Reference behaviour | Deployment duty |
 |---|---|---|
-| `_run_static_security_scans` | `True` | SAST and secret detection on the generated repository in the object store. |
-| `_execute_test_suite` | `True` | Run the generated project's `tests/` in an ephemeral build container. |
-| `_verify_scaffold_contracts` | `True` | Since v1.2 the base default runs the `e2a.conformance` rules over `conformance_paths` (findings in `self.conformance_findings`); it no longer requires one public method per class. |
+| `_run_static_security_scans` | raises (v1.23.0) | SAST and secret detection on the generated repository in the object store. |
+| `_execute_test_suite` | raises (v1.23.0) | Run the generated project's `tests/` in an ephemeral build container. |
+| `_verify_scaffold_contracts` | raises (v1.23.0) | Check the generated classes. Since v1.2 the base default runs the `e2a.conformance` rules over `conformance_paths` (findings in `self.conformance_findings`); it no longer requires one public method per class. |
 | `_run_rag_eval` | `1.0` | No-op — no RAG on this profile's path. |
 | `_compile_artifact` | `True` | No-op — `required_artifact_matrix` is empty. |
 | `_run_dynamic_security_checks` | `True` | No-op — DAST belongs to the generated CI/CD. |
@@ -458,9 +458,9 @@ Phase A request construction: `g2c_request = harness + {scaffold: context} + pro
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
 | `compensate` | entry | `(result, config=None, correlation_id=None, **kw) → dict` | By `phase_reached`: `QUEUED`/`FAILED_G2C_P0` → delete the scaffold only if P0 did not succeed, delete the inherited class, release the reference; `G2C_P0_DONE` → keep scaffold and classes, release the reference; `FAILED_A2C` → delete A2C artifacts, revert branch, release the reference; `A2C_DONE` → revert branch, release the reference. Always `_route_to_dlq()`. Returns `{phase_compensated, actions}`. |
-| `_delete_abstract_class_if_orphaned` | template | `(result, config) → str` | CAS loop (≤ 8): remove this build's key — G2C's `generator_key` — from `refs`. Orphan = `compensation_delete_orphan_abstract` is set, refs empty, `created_by` equals this build's key, not yet deleted; `deleted` is committed in the same write and only the committing caller calls `_delete_object()`. Returns `abstract_class_orphan_deleted`, `abstract_reference_released` or `abstract_class_untouched` (no record, or this build holds no reference); exhausted retries → `ConcurrencyConflict`. |
+| `_delete_abstract_class_if_orphaned` | template | `(result, config) → str` | CAS loop (≤ 8): remove this build's key — G2C's `generator_key` — from `refs`. Orphan = `compensation_delete_orphan_abstract` is set, refs empty, `created_by` equals this build's key, not yet deleted; `deleted` is committed in the same write and only the committing caller calls `_delete_object()`. Without a `_delete_object()` of the project nothing is deleted or marked: `abstract_class_delete_not_implemented` (v1.23.0). Returns `abstract_class_orphan_deleted`, `abstract_reference_released` or `abstract_class_untouched` (no record, or this build holds no reference); exhausted retries → `ConcurrencyConflict`. |
 | `_delete_object` | hook | `(path, config)` | Delete from the object store. |
-| `_delete_scaffold`, `_delete_inherited_class`, `_delete_a2c_artifacts`, `_revert_git_branch` | hook | `(result, config) → str` | Object-store deletes under the `build_key` prefix; Git branch revert. Reference bodies return action names. |
+| `_delete_scaffold`, `_delete_inherited_class`, `_delete_a2c_artifacts`, `_revert_git_branch` | hook | `(result, config) → str` | Object-store deletes under the `build_key` prefix; Git branch revert. The reference bodies delete nothing and return `..._not_implemented` (v1.23.0); return `..._deleted` only after a real deletion. |
 | `_route_to_dlq` | default | `(result, config, **kw)` | Dispatch the failed `build_key`. |
 
 > **Deleting shared bases** Deletion is off by default. A deleted shared base makes later replays of the same G2C key point at a missing file; G2C and P0 then return `recovery_required` rather than a false success, and a new project in the same tenant gets that result for the base until its claim record is reconciled (Section 14, O-11).

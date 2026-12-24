@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.21.0`).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.23.0`).
 
 | Module | What it gives you |
 |---|---|
@@ -37,6 +37,8 @@ A workflow takes one key before its first `materialStep()` and settles it on wha
 | Nothing posted: refused, failed or too late | `REFUSED`, `FAILED` | A new run |
 | The process died | None | `IN_PROGRESS`, then `RECOVERY_REQUIRED` after the lease |
 
+**Tenant and key (v1.23.0).** `BaseOrchestrator.execute` answers 400 to a request without a tenant and to a command without an `Idempotency-Key`. A tenant (40 characters) or key (100) that does not fit into `idempotency_record` is named in the error.
+
 To settle a key, look in the ledger. Then call `store.complete(tenant, key, status, body)` if the posting is there, or `store.fail(tenant, key)` if it is not.
 
 **Approvals.** `ApprovalStage` pauses the step. When a second person has agreed, run the same request again with the same key and their decision:
@@ -58,7 +60,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.21.0
+    ref: v1.23.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -67,7 +69,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.21.0</version>
+    <version>1.23.0</version>
 </dependency>
 ```
 
