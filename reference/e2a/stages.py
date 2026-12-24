@@ -115,7 +115,8 @@ class CapacityStage(IngressStage):
     def check(self, state, ctx, messages):
         if self.limiter is not None and not self.limiter.available():
             raise CapacityRefusal('execution capacity exceeded; retry later', self.name)
-        if any(getattr(b, 'state', None) == 'OPEN' for b in self.breakers):
+        # v1.23.0 (E2A-008): CircuitBreaker.state is 'closed', 'half_open' or 'open'
+        if any(str(getattr(b, 'state', '')).lower() == 'open' for b in self.breakers):
             raise CapacityRefusal('a dependency circuit is open; retry later', self.name)
         return state
 

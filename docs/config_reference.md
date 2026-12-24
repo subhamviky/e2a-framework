@@ -36,6 +36,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | dlp_patterns | E2A_DLP_PATTERNS | [] | v1.6.0: extra egress DLP patterns [{name, regex, validator?}], compiled at construction |
 | injection_patterns | E2A_INJECTION_PATTERNS | [] | v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction |
+| dlp_mask_email | E2A_DLP_MASK_EMAIL | False | v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see |
 | dlp_patterns_replace | E2A_DLP_PATTERNS_REPLACE | False | v1.6.0: true replaces the built-in DLP patterns instead of adding to them |
 | model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
 | structured_output_strict | E2A_STRUCTURED_OUTPUT_STRICT | False | v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it |

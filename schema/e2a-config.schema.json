@@ -114,6 +114,15 @@
       "registered_by": "e2a"
     },
     {
+      "key": "dlp_mask_email",
+      "type": "boolean",
+      "group": "LLM service",
+      "env": "E2A_DLP_MASK_EMAIL",
+      "default": false,
+      "used_by": "v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see",
+      "registered_by": "e2a"
+    },
+    {
       "key": "dlp_patterns_replace",
       "type": "boolean",
       "group": "LLM service",
@@ -1634,6 +1643,7 @@
               "credential_provider",
               "dlp_patterns",
               "injection_patterns",
+              "dlp_mask_email",
               "dlp_patterns_replace",
               "model_routes",
               "structured_output_strict",

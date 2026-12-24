@@ -43,8 +43,10 @@ class BaseEmbeddingModel(ABC):
 
 class BaseVectorIndex(ABC):
     """Port (v1.2): the index both sides share, namespaced per tenant.
-    v1.6.1: `dimensions` (None = not declared) must equal the embedding model's."""
+    v1.6.1: `dimensions` (None = not declared) must equal the embedding model's.
+    v1.23.0: `keyword_search` True: search() also works without a vector (query_vector None)."""
     dimensions: Optional[int] = None
+    keyword_search: bool = False
 
     @abstractmethod
     def upsert(self, namespace: str, chunks: List[Dict[str, Any]], vectors: List[List[float]]) -> None:
@@ -55,8 +57,8 @@ class BaseVectorIndex(ABC):
         """Remove every chunk of doc_id."""
 
     @abstractmethod
-    def search(self, namespace: str, query_text: str, query_vector: List[float], top_k: int) -> List[dict]:
-        """Hybrid keyword + vector search."""
+    def search(self, namespace: str, query_text: str, query_vector: Optional[List[float]], top_k: int) -> List[dict]:
+        """Hybrid keyword + vector search. query_vector is None only with keyword_search."""
 
 
 class BaseReranker(ABC):
@@ -118,9 +120,14 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
     def _search_index(self, query_text, query_vector, config=None, tenant_id=None, **kwargs):
         """Hybrid keyword + vector search. Namespace the search to
         f'{tenant_index_prefix}_{tenant_id}'. kwargs: top_k, hybrid_alpha.
+        query_vector is None when the pipeline has no embedding model.
         Default (v1.2): the shared vector_index port."""
         if self.vector_index is None:
             raise NotImplementedError('implement _search_index, or set vector_index')
+        if query_vector is None and not self.vector_index.keyword_search:
+            raise ValueError(f'{type(self).__name__} has no embedding_model, so it cannot search {type(self.vector_index).__name__} '
+                             'by meaning: set embedding_model, implement _embed_query, or declare '
+                             'keyword_search = True on an index that can search by keyword alone')
         return self.vector_index.search(f'{self.namespace_prefix}_{tenant_id}', query_text, query_vector,
                                         int(kwargs.get('top_k', resolve_config('rag_top_k', config, kwargs))))
 
@@ -142,11 +149,11 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
  
     def _embed_query(self, query, config=None, **kwargs):
         """Protected hook (v1.1.2): embed the query with the same model the indexing
-        pipeline used for the documents. The default is the provider placeholder."""
+        pipeline used for the documents. Default: the embedding_model port, else None (no
+        vector: v1.23.0, E2A-022; it was the placeholder [0.0], which matches nothing)."""
         if self.embedding_model is not None:
             return self.embedding_model.embed_query(query)
-        model = resolve_config('embedding_model', config, kwargs)
-        return [0.0]  # provider call
+        return None
  
 # ==================================================
 # BaseIndexingPipeline — write side of BaseRAGPipeline

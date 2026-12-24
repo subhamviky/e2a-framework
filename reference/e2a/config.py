@@ -100,6 +100,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('credential_provider', None, None, str, 'Bindings', 'BaseToolService — a BaseCredentialProvider (object reference); default: auth_token'),
     _k('dlp_patterns', 'E2A_DLP_PATTERNS', [], _to_json_list, 'LLM service', 'v1.6.0: extra egress DLP patterns [{name, regex, validator?}], compiled at construction'),
     _k('injection_patterns', 'E2A_INJECTION_PATTERNS', [], _to_json_list, 'LLM service', 'v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction'),
+    _k('dlp_mask_email', 'E2A_DLP_MASK_EMAIL', False, _to_bool, 'LLM service', 'v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see'),
     _k('dlp_patterns_replace', 'E2A_DLP_PATTERNS_REPLACE', False, _to_bool, 'LLM service', 'v1.6.0: true replaces the built-in DLP patterns instead of adding to them'),
     # -- v1.6.1 (design note MP-04): routes, features, telemetry, admission, scopes --
     _k('model_routes', 'E2A_MODEL_ROUTES', [], _to_json_list, 'LLM service', 'v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once'),

@@ -118,7 +118,7 @@ class R(BaseRAGPipeline):
     def _rerank(self, r, config=None, **k): return r
     def _evaluate_answer(self, a, config=None, **k): return 1.0
 out = R().retrieve('hello', {}, tenant_id='t9')
-check('retrieve passes text+vector+tenant', out == [{'q': 'hello', 'v': [0.0], 't': 't9'}])
+check('retrieve passes text, no vector (no embedding model) and tenant', out == [{'q': 'hello', 'v': None, 't': 't9'}])
 class I(BaseIndexingPipeline):
     up = []
     def _chunk_documents(self, d, config=None, **k):

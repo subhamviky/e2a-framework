@@ -138,12 +138,15 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         ('card', re.compile(r'(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])'), _luhn_valid),
         ('bearer', re.compile(r'Bearer\s+[A-Za-z0-9\-_\.=]{16,}'), None),
     ]
+    _EMAIL_PATTERN = ('email', re.compile(r'(?<![\w.%+-])[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}'), None)
 
     def __init__(self, config: Dict[str, Any] = None, **kwargs):
         self._config: Dict[str, Any] = dict(config or {})
         # v1.6.0: patterns from configuration, compiled now: a bad one fails at startup
         extra_dlp = _compile_patterns(self._resolve_param('dlp_patterns', self._config, kwargs), 'dlp_patterns', True)
         replace = bool(self._resolve_param('dlp_patterns_replace', self._config, kwargs))
+        if self._resolve_param('dlp_mask_email', self._config, kwargs):        # v1.23.0 (E2A-021): opt-in
+            extra_dlp = extra_dlp + [self._EMAIL_PATTERN]
         self._DLP_PATTERNS = extra_dlp if replace else list(type(self)._DLP_PATTERNS) + extra_dlp
         self._INJECTION_PATTERNS = list(type(self)._INJECTION_PATTERNS) + _compile_patterns(
             [dict(e, ignore_case=e.get('ignore_case', True)) if isinstance(e, dict) else e
