@@ -17,7 +17,7 @@ import concurrent.futures
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Sequence
 
 from .core import AdmissionTimeout, ClaimStatus, Deadline, PhysicalOutcome
 from .config import resolve_config
@@ -348,9 +348,14 @@ class BaseCheckpointStore(ABC):
     'idempotency_key', 'correlation_id', 'requested_by', 'reason', 'created_at'}.
     BaseWorkflow saves it when a step pauses and resume() decides it exactly once."""
 
+    # v1.23.0 (E2A-013): True when save() is create-if-absent. Only then does a repeated request get
+    # the checkpoint that already waits; with any other store each pause makes a new one, as before.
+    save_if_absent: bool = False
+
     @abstractmethod
-    def save(self, checkpoint: Dict[str, Any], config: Dict[str, Any] = None, **kwargs) -> None:
-        """Store a new PENDING checkpoint under checkpoint['checkpoint_id']."""
+    def save(self, checkpoint: Dict[str, Any], config: Dict[str, Any] = None, **kwargs) -> Optional[bool]:
+        """Store a new PENDING checkpoint under checkpoint['checkpoint_id']. With save_if_absent it is
+        ONE atomic create: True when stored, False (and nothing changes) when the id exists already."""
 
     @abstractmethod
     def load(self, checkpoint_id: str, config: Dict[str, Any] = None, **kwargs) -> Optional[Dict[str, Any]]:
@@ -362,6 +367,30 @@ class BaseCheckpointStore(ABC):
         """PENDING -> status ('APPROVED' | 'REJECTED') as ONE atomic conditional write.
         False when it was no longer PENDING: a second or concurrent decision never
         resumes the workflow twice."""
+
+
+def save_checkpoint(store: 'BaseCheckpointStore', checkpoint: Dict[str, Any], identity: Optional[Sequence[Any]],
+                    config: Dict[str, Any] = None) -> str:
+    """Save a PENDING checkpoint and return its id (v1.23.0, E2A-013). `identity` says which request
+    this is (key, step, content, requester): while its checkpoint is pending, a repeat gets the same
+    id and no second approval task. After a decision a new pause is a new task. Without an identity
+    (None), or with a store that cannot create-if-absent, the id is random."""
+    tenant_id = checkpoint['tenant_id']
+    if identity is not None and store.save_if_absent:
+        for number in range(_MAX_DECIDED):
+            text = json.dumps([tenant_id, *identity, number], default=str)
+            checkpoint_id = str(uuid.UUID(bytes=hashlib.sha256(text.encode()).digest()[:16]))
+            if store.save(dict(checkpoint, checkpoint_id=checkpoint_id), config, tenant_id=tenant_id):
+                return checkpoint_id
+            existing = store.load(checkpoint_id, config, tenant_id=tenant_id)
+            if existing is not None and existing['status'] == 'PENDING':
+                return checkpoint_id
+    checkpoint_id = str(uuid.uuid4())
+    store.save(dict(checkpoint, checkpoint_id=checkpoint_id), config, tenant_id=tenant_id)
+    return checkpoint_id
+
+
+_MAX_DECIDED = 50        # decided checkpoints of one request that are looked at, before the id is random
 
 
 class BaseDistributedLock(ABC):

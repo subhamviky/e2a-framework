@@ -34,7 +34,7 @@ from ._contract import call_hook, declares_ctx
 from .context import MessageLog, RequestContext
 from .observability import BaseObservability
 from .agents import BaseAgent
-from .ports import BaseCheckpointStore, BaseIdempotencyStore, complete_claim
+from .ports import BaseCheckpointStore, BaseIdempotencyStore, complete_claim, save_checkpoint
 from .stages import GovernanceRefusal
 
 
@@ -167,6 +167,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         correlation_id = kwargs.get(
             'correlation_id', state.get('correlation_id', str(uuid.uuid4())))
         io_config = self._resolve_io_config(config, **kwargs)
+        digest = self.__request_digest(state, config)
         deadline = self.__resolve_deadline(config, kwargs)
         idempotency_key = self.__resolve_idempotency(state, config, **kwargs)
         # The propagation fields are resolved above and passed on explicitly below;
@@ -223,7 +224,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     failed_keys=failed_keys, deadline=deadline, **kwargs)
         except DehydrationInterrupt as d:
             self._log(message_log, correlation_id, 'INFO', 'workflow_dehydrated', reason=str(d))
-            self.__checkpoint(_snapshot(state), state, ctx, None, d, config)
+            self.__checkpoint(_snapshot(state), state, ctx, None, d, config, digest=digest, key=idempotency_key)
             state['status'] = 'AWAITING_WEBHOOK'
             dehydrated = True
         except Exception as e:
@@ -386,7 +387,18 @@ class BaseWorkflow(ABC, _PropagationMixin):
                             f"for a workflow of declared steps: declare the v1.2 parameters ('state, ctx, ...')")
         return fn(*legacy_args, **legacy_kwargs)
 
-    def __checkpoint(self, snapshot, state, ctx, step_name, interrupt, config, fingerprint=None, effect=None):
+    def __request_digest(self, state, config) -> Optional[str]:
+        """The request as it came in, to recognise a repeat of one that waits for approval (E2A-013).
+        Not the _request_fingerprint hook: a project's hook may need fields that a step adds first."""
+        if not isinstance(config.get('checkpoint_store'), BaseCheckpointStore):
+            return None
+        try:
+            return BaseWorkflow._request_fingerprint(self, state, config)
+        except (TypeError, ValueError):         # no stable text form: every pause is its own task
+            return None
+
+    def __checkpoint(self, snapshot, state, ctx, step_name, interrupt, config, fingerprint=None, effect=None,
+                     digest=None, key=None):
         store = config.get('checkpoint_store')
         if not isinstance(store, BaseCheckpointStore):
             return
@@ -394,14 +406,13 @@ class BaseWorkflow(ABC, _PropagationMixin):
         if not requester:
             logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
                             'check will refuse every decision', type(self).__name__)
-        checkpoint_id = str(uuid.uuid4())
-        store.save({'checkpoint_id': checkpoint_id, 'tenant_id': ctx.tenant_id, 'status': 'PENDING',
+        state['checkpoint_id'] = save_checkpoint(
+            store, {'tenant_id': ctx.tenant_id, 'status': 'PENDING',
                     'step': step_name, 'state': snapshot, 'idempotency_key': ctx.idempotency_key,
                     'correlation_id': ctx.correlation_id, 'fingerprint': fingerprint, 'effect': effect,
                     'requested_by': requester,
                     'reason': getattr(interrupt, 'reason', str(interrupt)), 'created_at': time.time()},
-                   config, tenant_id=ctx.tenant_id)
-        state['checkpoint_id'] = checkpoint_id
+            [key, step_name, digest, requester] if key and digest else None, config)
 
     @staticmethod
     def __run_agent(agent, state, config, ctx, io_config, message_log, failed_keys, kwargs):
@@ -440,6 +451,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         store = store if isinstance(store, BaseIdempotencyStore) else None
         run = {'ctx': ctx, 'decided': False, 'owned': False, 'short': None, 'fingerprint': fingerprint,
                'resumed': bool(start_at), 'committed': False, 'effect': effect}
+        digest = self.__request_digest(state, config)
         legacy = dict(correlation_id=correlation_id, io_config=io_config, tenant_id=tenant_id,
                       message_log=message_log, **kwargs)
         dehydrated, last_error, interrupted = False, None, False
@@ -483,7 +495,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     records.append({'step': step.name, 'agent': type(agent).__name__, 'status': 'PAUSED'})
                     run['effect'] = self.__effect_so_far(state, config, run)
                     self.__checkpoint(_snapshot(state), state, run['ctx'], step.name, d, config, run['fingerprint'],
-                                      run['effect'])
+                                      run['effect'], digest, self.__key_at_pause(state, config, run['ctx'], legacy))
                     raise
                 spent |= granted and step.material
                 if run['owned']:            # a later step may report another outcome: the commit still counts
@@ -567,6 +579,17 @@ class BaseWorkflow(ABC, _PropagationMixin):
                 self.__drop_given_outcome(state)
         else:
             run['short'] = claim
+
+    def __key_at_pause(self, state, config, ctx, legacy) -> Optional[str]:
+        """E2A-013: the key of a request that pauses before its claim. Only for the checkpoint's id: the
+        claim still resolves its own key when the workflow gets there. None when it cannot be known yet."""
+        if ctx.idempotency_key:
+            return ctx.idempotency_key
+        try:
+            return self.__hook('_generate_idempotency_key', 'generate_idempotency_key', (state, config), legacy,
+                               state=dict(state), ctx=ctx, config=config)
+        except Exception:
+            return None
 
     def __effect_so_far(self, state, config, run) -> Optional[str]:
         """At a pause: 'COMMITTED' or 'UNKNOWN' when this claim's work may already have had an effect."""

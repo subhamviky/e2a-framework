@@ -191,12 +191,17 @@ class InMemoryLease(BaseDistributedLock):
 class InMemoryCheckpointStore(BaseCheckpointStore):
     """Paused workflows waiting for a decision; decide() is an atomic PENDING -> X."""
 
+    save_if_absent = True
+
     def __init__(self):
         self._lock, self._items = threading.Lock(), {}
 
-    def save(self, checkpoint, config=None, **kw):
+    def save(self, checkpoint, config=None, **kw) -> bool:
         with self._lock:
+            if checkpoint['checkpoint_id'] in self._items:
+                return False
             self._items[checkpoint['checkpoint_id']] = dict(checkpoint)
+            return True
 
     def load(self, checkpoint_id, config=None, **kw):
         with self._lock:

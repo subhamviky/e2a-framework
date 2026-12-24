@@ -376,3 +376,97 @@ def test_e2a_062_a_build_that_can_never_pass_is_not_sent_again(aidlc, status, ag
     assert result['phase_reached'] == 'FAILED_G2C_P0' and result['retryable'] is again
     assert f'(retryable={again})' in caplog.text
     assert store.state_of('aidlc:pay:python:?:?', 't') == 'FAILED_RETRYABLE'        # a corrected request can build
+
+
+# ------------------------------------------------------------------ one approval task per request (E2A-013)
+def approval_flow(early):
+    """A workflow that pauses before its claim (early) or at its posting step, and posts once."""
+    from test_v1220 import Ledger, Post
+    from e2a import ApprovalStage, BaseAgent
+
+    class Gate(BaseGovernanceFramework):
+        stages = [ApprovalStage(required=lambda state, ctx: state['at'] == ('check' if early else 'post'))]
+
+    class Check(BaseAgent):
+        def _build_messages(self, state, ctx): return None
+        def _prepare(self, state, ctx): state['at'], state['read_at'] = 'check', object()     # differs for each run
+
+    class PostIt(Post):
+        def _prepare(self, state, ctx): state['at'] = 'post'
+
+    class Flow(BaseWorkflow):
+        def _build_workflow(self, ctx): return Steps(Step('check', Check()), Step('post', PostIt('1'), material=True))
+        def _generate_idempotency_key(self, state, ctx): return f"order-{state['order']}"
+        def _handle_error(self, error, state, ctx): state['err'] = repr(error)
+    store, ledger = InMemoryCheckpointStore(), Ledger()
+    return Flow(), store, {'checkpoint_store': store, 'idempotency_store': InMemoryIdempotencyStore(), 'tools': {'post': ledger},
+                           'governance_engine': Gate(), 'tool_base_url': 'https://x'}
+
+
+YES, NO = {'approved': True, 'decided_by': 'boss'}, {'approved': False, 'decided_by': 'boss'}
+
+
+def order(**fields):
+    return {'tenant_id': 't', 'order': 1, 'requested_by': 'ann', **fields}
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_e2a_013_a_repeated_request_keeps_its_one_approval_task(early):
+    flow, store, config = approval_flow(early)
+    first, second = flow.execute(order(), config), flow.execute(order(correlation_id='other'), config)
+    assert first['status'] == second['status'] == 'AWAITING_WEBHOOK', first.get('err')
+    assert first['checkpoint_id'] == second['checkpoint_id'] and len(store._items) == 1
+    flow.resume(first['checkpoint_id'], YES, config, tenant_id='t')
+    assert config['tools']['post'].keys == ['order-1-1']
+    with pytest.raises(ResumeRefused):
+        flow.resume(second['checkpoint_id'], YES, config, tenant_id='t')
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_e2a_013_requests_that_arrive_together_share_one_task(early):
+    flow, store, config = approval_flow(early)
+    barrier, out = threading.Barrier(8), []
+
+    def send():
+        barrier.wait(5)
+        out.append(flow.execute(order(), config))
+    threads = [threading.Thread(target=send) for _ in range(8)]
+    [t.start() for t in threads], [t.join(20) for t in threads]
+    paused = {r['checkpoint_id'] for r in out if r['status'] == 'AWAITING_WEBHOOK'}
+    assert len(out) == 8 and len(paused) == 1 and len(store._items) == 1
+    assert {r['status'] for r in out} <= {'AWAITING_WEBHOOK', 'IN_PROGRESS'}
+
+
+def test_e2a_013_another_request_or_a_new_try_gets_a_task_of_its_own():
+    flow, store, config = approval_flow(early=True)
+    first = flow.execute(order(), config)['checkpoint_id']
+    others = [flow.execute(order(**change), config)['checkpoint_id'] for change in (
+        {'order': 2}, {'amount': 5}, {'tenant_id': 'u'}, {'requested_by': 'bob'}, {'idempotency_key': 'k'})]
+    assert len({first, *others}) == 6
+    flow.resume(first, NO, config, tenant_id='t')                       # rejected: sending it again asks again
+    again = flow.execute(order(), config)['checkpoint_id']
+    assert again != first and flow.execute(order(), config)['checkpoint_id'] == again
+
+
+def test_e2a_013_a_store_without_create_if_absent_works_as_before():
+    class Old(InMemoryCheckpointStore):
+        save_if_absent = False
+        def save(self, checkpoint, config=None, **kw): self._items[checkpoint['checkpoint_id']] = dict(checkpoint)
+    flow, _, config = approval_flow(early=True)
+    config['checkpoint_store'] = Old()
+    assert flow.execute(order(), config)['checkpoint_id'] != flow.execute(order(), config)['checkpoint_id']
+
+
+def test_e2a_013_the_port_contract():
+    from e2a.port_contract import check_checkpoint_repeat
+    assert len(check_checkpoint_repeat(lambda clock: InMemoryCheckpointStore())) == 5
+
+
+def test_e2a_013_a_repeated_command_keeps_its_one_approval_task():
+    from test_v1220 import Orders, command, cqrs_config
+    config, orders = cqrs_config(), Orders()
+    first, second, bob = (orders.execute(command(requested_by=who), config) for who in ('asha', 'asha', 'bob'))
+    assert first['status'] == second['status'] == 'AWAITING_WEBHOOK' and first['checkpoint_id'] == second['checkpoint_id']
+    assert bob['checkpoint_id'] != first['checkpoint_id'] and len(config['checkpoint_store']._items) == 2
+    orders.resume(first['checkpoint_id'], YES, config, tenant_id='t1')
+    assert orders.commits == ['S1'] and orders.execute(command(), config)['status'] == 'REPLAYED'
