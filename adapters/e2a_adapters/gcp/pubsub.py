@@ -17,6 +17,7 @@ from e2a import BrokerMessage, resolve_config
 from e2a.messaging import BaseMessageBroker
 
 from .. import config_keys  # noqa: F401
+from .._body import decode_body
 from .._lazy import Lazy
 
 
@@ -59,7 +60,8 @@ class PubSubBroker(BaseMessageBroker):
         out = []
         for r in resp.received_messages:
             m = r.message
-            out.append(BrokerMessage(m.message_id, json.loads(m.data.decode('utf-8')), dict(m.attributes),
+            body, problem = decode_body(m.data)              # one bad body never hides the others (E2A-047)
+            out.append(BrokerMessage(m.message_id, body, {**dict(m.attributes), **problem},
                                      r.delivery_attempt or None, sub, r.ack_id))
         return out
 

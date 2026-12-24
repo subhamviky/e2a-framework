@@ -41,6 +41,16 @@ for _spec in CONFIG_KEYS:
     register_config_key(_spec)
 
 
+# ------------------------------------------------------------------ a transport for tests
+class SimulatedTransport:
+    """Mixin for tests and demonstrations (v1.22.0): answers every tool call with success and sends
+    nothing. `class DemoTool(SimulatedTransport, RestToolService): ...`. Never bind it in a service:
+    it reports a committed effect that did not happen."""
+
+    async def _send_request(self, endpoint, body, token=None, timeout=None, config=None, **kwargs):
+        return {'status': 'ok', 'endpoint': endpoint, 'physical_success': True}
+
+
 # ------------------------------------------------------------------ matchers
 def _content(message: Dict[str, Any]) -> str:
     return str(message.get('content') or '')

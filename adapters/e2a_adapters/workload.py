@@ -15,7 +15,7 @@ credential trusts the native issuer and subject).
 
 WorkloadCredentialProvider is the E2A BaseCredentialProvider the tools already use
 (config['credential_provider'], or a tool's own): it picks the scope for the call's target URL
-(`workload_token_scopes`, longest URL prefix wins), and caches each token until
+(`workload_token_scopes`, the most specific target wins; scheme, host and port must be the same), and caches each token until
 `workload_token_refresh_seconds` (300) before it expires. A failure to get a token raises
 WorkloadTokenError, which E2A's tool contract treats as a transport failure: retried for a read,
 UNKNOWN for a material call.
@@ -47,6 +47,8 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from e2a import BaseCredentialProvider
 from e2a.config import resolve_config
+
+from .targets import best_target
 
 __all__ = ['WorkloadTokenError', 'GoogleIdTokenSource', 'AwsWebIdentityTokenSource', 'AzureManagedIdentitySource',
            'EntraFederatedTokenSource', 'WorkloadCredentialProvider', 'GoogleIdTokenCredentialProvider',
@@ -188,8 +190,8 @@ class WorkloadCredentialProvider(BaseCredentialProvider):
     def scope_for(self, target: str, scope: Optional[str] = None) -> Optional[str]:
         if scope:
             return scope
-        matches = [prefix for prefix in self.scopes if str(target or '').startswith(prefix)]
-        return self.scopes[max(matches, key=len)] if matches else None
+        match = best_target(self.scopes, str(target or ''))
+        return self.scopes[match] if match else None
 
     def token(self, scope: str) -> str:
         with self._lock:

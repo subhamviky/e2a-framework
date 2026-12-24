@@ -31,6 +31,9 @@ def _s(value: str) -> Dict[str, str]:
     return {'S': str(value)}
 
 
+_FAILURE_FIELDS = ('attempts', 'first_failed_at', 'last_error')
+
+
 class DynamoDBOutboxStore(BaseOutboxStore):
     capabilities = frozenset({'outbox_store'})
 
@@ -39,7 +42,7 @@ class DynamoDBOutboxStore(BaseOutboxStore):
         if client is None or not table_name:
             raise ValueError('DynamoDBOutboxStore needs client= and table_name= (or use from_config)')
         self.client, self.table_name, self.name, self.clock = client, table_name, name, clock
-        self.pk = f'E2A#OUTBOX#{name}'
+        self.pk, self.parked_pk = f'E2A#OUTBOX#{name}', f'E2A#OUTBOX-PARKED#{name}'
 
     @classmethod
     def from_config(cls, config: Dict[str, Any], **kwargs) -> 'DynamoDBOutboxStore':
@@ -74,6 +77,52 @@ class DynamoDBOutboxStore(BaseOutboxStore):
         for item in resp.get('Items', []):
             out.append({'id': item['sk']['S'], **json.loads(item['record']['S'])})
         return out
+
+    # v1.14.0 (E2A-051): records that cannot be published
+    def _put_aside(self, record_id, source, target, changes='') -> bool:
+        item = self.client.get_item(TableName=self.table_name, Key={'pk': _s(source), 'sk': _s(record_id)},
+                                    ConsistentRead=True).get('Item')
+        if item is None:
+            return False
+        kept = {k: v for k, v in item.items() if not (changes == 'reset' and k in _FAILURE_FIELDS)}
+        try:
+            self.client.transact_write_items(TransactItems=[
+                {'Delete': {'TableName': self.table_name, 'Key': {'pk': _s(source), 'sk': _s(record_id)},
+                            'ConditionExpression': 'attribute_exists(pk)'}},
+                {'Put': {'TableName': self.table_name, 'Item': {**kept, 'pk': _s(target)}}}])
+        except ClientError as e:
+            if e.response.get('Error', {}).get('Code') == 'TransactionCanceledException':
+                return False                                 # published or moved meanwhile
+            raise
+        return True
+
+    def _record_failure(self, record_id, error, config=None):
+        try:
+            found = self.client.update_item(
+                TableName=self.table_name, Key={'pk': _s(self.pk), 'sk': _s(record_id)},
+                UpdateExpression='ADD attempts :one SET first_failed_at = if_not_exists(first_failed_at, :now), '
+                                 'last_error = :error',
+                ConditionExpression='attribute_exists(pk)', ReturnValues='ALL_NEW',
+                ExpressionAttributeValues={':one': {'N': '1'}, ':now': {'N': repr(self.clock())},
+                                           ':error': _s(str(error)[:500])})['Attributes']
+        except ClientError as e:
+            if e.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+                return None
+            raise
+        return {'attempts': int(found['attempts']['N']), 'first_failed_at': float(found['first_failed_at']['N'])}
+
+    def _park(self, record_id, config=None):
+        return self._put_aside(record_id, self.pk, self.parked_pk)
+
+    def _unpark(self, record_id, config=None):
+        return self._put_aside(record_id, self.parked_pk, self.pk, 'reset')
+
+    def _parked(self, limit=100, config=None):
+        resp = self.client.query(TableName=self.table_name, KeyConditionExpression='pk = :pk',
+                                 ExpressionAttributeValues={':pk': _s(self.parked_pk)}, ConsistentRead=True,
+                                 Limit=max(1, int(limit)))
+        return [{'id': i['sk']['S'], **json.loads(i['record']['S']), 'attempts': int(i.get('attempts', {}).get('N', 0)),
+                 'last_error': i.get('last_error', {}).get('S')} for i in resp.get('Items', [])]
 
     def mark_published(self, record_id, config=None, **kwargs):
         delete = {'Delete': {'TableName': self.table_name, 'Key': {'pk': _s(self.pk), 'sk': _s(record_id)},

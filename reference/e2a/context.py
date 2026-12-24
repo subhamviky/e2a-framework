@@ -165,6 +165,10 @@ class _Access:
             raise KeyError(f"no resource named '{name}'")
         return self._resources[name]
 
+    def allows(self, name: str) -> bool:
+        """May this agent use this tool (its allowed_tools, or the engine's tool_policy)?"""
+        return self._allowed is None or name in self._allowed
+
     def _record(self, name: str, payload: Mapping[str, Any], outcome: str, status: str, started: float) -> None:
         if self._trajectory is None:
             return
@@ -201,7 +205,8 @@ class _Access:
         if name not in self._tools:
             raise KeyError(f"no tool named '{name}'")
         if self._allowed is not None and name not in self._allowed:
-            raise ToolDenied(f"tool '{name}' is not allowed here")
+            raise ToolDenied(f"tool '{name}' is not allowed here (check the agent's allowed_tools, and its exact "
+                             f"agent_name in the governance engine's tool_policy)")
         tool = self._tools[name]
         if self.material != bool(getattr(tool, 'material', False)):
             kind = 'material' if getattr(tool, 'material', False) else 'read-only'

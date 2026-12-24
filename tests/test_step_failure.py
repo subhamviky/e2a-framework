@@ -147,12 +147,12 @@ def test_a_posting_before_an_approval_pause_still_counts_after_resume():
     ledger, config = setup()
     config.update(checkpoint_store=InMemoryCheckpointStore(), governance_engine=Approvals())
     flow = workflow(Step('post', Post(), material=True), Step('notify', NotifyFails()))
-    paused = flow.execute(request(), config)
+    paused = flow.execute(request(requested_by='asha'), config)
     assert statuses(paused) == [('post', 'DONE'), ('notify', 'PAUSED')]
     resumed = flow.resume(paused['checkpoint_id'], {'approved': True, 'decided_by': 'manager'}, config, tenant_id='t1')
     assert resumed['steps'][-1]['status'] == 'FAILED'
     del config['governance_engine']
-    assert flow.execute(request(), config)['status'] == 'REPLAYED' and len(ledger.keys) == 1
+    assert flow.execute(request(requested_by='asha'), config)['status'] == 'REPLAYED' and len(ledger.keys) == 1
 
 
 class CommandIn(BaseModel):

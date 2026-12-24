@@ -23,6 +23,7 @@ adapter passes, on emulators.
 """
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
@@ -32,7 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from .config import resolve_config
 from .core import _DETERMINISTIC_ERRORS, ClaimStatus, PhysicalOutcome, outcome_of
-from .ports import BaseIdempotencyStore, BaseOutboxSweeper, BaseReconciliationService
+from .ports import BaseIdempotencyStore, BaseOutboxSweeper, BaseReconciliationService, complete_claim
 
 __all__ = ['BrokerMessage', 'BaseMessageBroker', 'InMemoryBroker', 'IdempotentConsumer', 'BaseOutboxStore',
            'InMemoryOutboxStore', 'BrokerOutboxSweeper', 'body_fingerprint']
@@ -220,7 +221,15 @@ class IdempotentConsumer(BaseReconciliationService):
                    'retried': 'retried', 'dead_lettered': 'dead_lettered'}
         for message in self.broker.receive(source, max_messages=batch, wait_seconds=wait, config=config):
             report['received'] += 1
-            settled = self.settle(message, source, config, correlation_id, **kwargs)
+            try:
+                settled = self.settle(message, source, config, correlation_id, **kwargs)
+            except Exception as error:
+                # v1.22.0 (E2A-069): a store or broker call failed. The claim says what may have happened;
+                # the broker delivers the message again when its lock or visibility ends
+                logging.exception('message %s was not settled', message.id)
+                settled = {'message_id': message.id, 'idempotency_key': self._idempotency_key(message),
+                           'decision': 'retried', 'reason': f'not settled: {type(error).__name__}: {error}',
+                           'result': None}
             report[counter[settled['decision']]] += 1
             if settled['decision'] == 'dead_lettered':
                 report['dead_letter_reasons'].append(settled['reason'])
@@ -281,7 +290,7 @@ class IdempotentConsumer(BaseReconciliationService):
             return decided('retried', reason=f'{type(e).__name__}: {e}', error=e)
         outcome = outcome_of(result)
         if outcome == PhysicalOutcome.COMMITTED:
-            self.idempotency_store.complete(key, dict(result or {}), config, tenant_id=tenant, owner=owner)
+            complete_claim(self.idempotency_store, key, dict(result or {}), config, tenant_id=tenant, owner=owner)
             self.broker.ack(source, message, config)
             return decided('processed', result=result)
         if outcome == PhysicalOutcome.UNKNOWN:
@@ -361,6 +370,37 @@ class BaseOutboxStore(ABC):
     def mark_published(self, record_id: str, config: Dict[str, Any] = None, **kwargs) -> bool:
         """Pending -> published. kwargs: fencing_token (a stale sweeper's write is refused)."""
 
+    # v1.22.0 (E2A-051): records that cannot be published. A store that implements the hooks can put them
+    # aside; without them a record stays pending, as before
+    def record_failure(self, record_id: str, error: str, config: Dict[str, Any] = None) -> Optional[Dict[str, Any]]:
+        """Count one failed attempt of a pending record: {'attempts': n, 'first_failed_at': seconds}.
+        None: no such pending record, or a store that does not count."""
+        return self._record_failure(record_id, error, config)
+
+    def park(self, record_id: str, config: Dict[str, Any] = None) -> bool:
+        """Pending -> parked: pending() no longer returns it, and nothing deletes it."""
+        return self._park(record_id, config)
+
+    def parked(self, limit: int = 100, config: Dict[str, Any] = None) -> List[Dict[str, Any]]:
+        """The parked records, with 'attempts' and 'last_error'."""
+        return self._parked(limit, config)
+
+    def unpark(self, record_id: str, config: Dict[str, Any] = None) -> bool:
+        """Parked -> pending with no failures, after the cause is repaired."""
+        return self._unpark(record_id, config)
+
+    def _record_failure(self, record_id, error, config=None):
+        return None
+
+    def _park(self, record_id, config=None):
+        return False
+
+    def _parked(self, limit=100, config=None):
+        return []
+
+    def _unpark(self, record_id, config=None):
+        return False
+
 
 class InMemoryOutboxStore(BaseOutboxStore):
     def __init__(self) -> None:
@@ -390,11 +430,51 @@ class InMemoryOutboxStore(BaseOutboxStore):
             record['status'] = 'PUBLISHED'
             return True
 
+    def _record_failure(self, record_id, error, config=None):
+        with self._lock:
+            record = self._records.get(record_id)
+            if record is None or record['status'] != 'PENDING':
+                return None
+            record['attempts'] = record.get('attempts', 0) + 1
+            record.setdefault('first_failed_at', time.time())
+            record['last_error'] = str(error)
+            return {'attempts': record['attempts'], 'first_failed_at': record['first_failed_at']}
+
+    def _move(self, record_id, before, after):
+        with self._lock:
+            record = self._records.get(record_id)
+            if record is None or record['status'] != before:
+                return False
+            record['status'] = after
+            if after == 'PENDING':
+                for name in ('attempts', 'first_failed_at', 'last_error'):
+                    record.pop(name, None)
+            return True
+
+    def _park(self, record_id, config=None):
+        return self._move(record_id, 'PENDING', 'PARKED')
+
+    def _unpark(self, record_id, config=None):
+        return self._move(record_id, 'PARKED', 'PENDING')
+
+    def _parked(self, limit=100, config=None):
+        with self._lock:
+            return [dict(r) for r in self._records.values() if r['status'] == 'PARKED'][:limit]
+
+
+class UnpublishableRecord(ValueError):
+    """An outbox record that no attempt can publish: a consumer could not deduplicate it."""
+
 
 class BrokerOutboxSweeper(BaseOutboxSweeper):
     """BaseOutboxSweeper over an outbox store and a broker. A record is published with its
     tenant_id and idempotency_key as attributes, so the consumer's claim makes a second
-    publication (a sweeper that died after publish, before mark_published) harmless."""
+    publication (a sweeper that died after publish, before mark_published) harmless.
+
+    v1.22.0 (E2A-051): a record that failed outbox_max_attempts times is parked, so the records
+    behind it go on. While the broker call itself fails, it is parked only when it has also failed
+    for outbox_park_after_seconds, because a short outage repairs itself. Set an alert on
+    report['parked'], and put a record back with outbox.unpark(id)."""
 
     def __init__(self, outbox: BaseOutboxStore, broker: BaseMessageBroker, lock=None) -> None:
         super().__init__(lock=lock)
@@ -406,8 +486,26 @@ class BrokerOutboxSweeper(BaseOutboxSweeper):
 
     def _publish_pending_record(self, record, config=None, **kwargs):
         if not record.get('tenant_id') or not record.get('idempotency_key'):
-            return False                        # never publish what a consumer could not deduplicate
+            raise UnpublishableRecord('the record has no tenant_id or no idempotency_key')
         attributes = {**(record.get('attributes') or {}), 'tenant_id': str(record['tenant_id']),
                       'idempotency_key': str(record['idempotency_key'])}
         self.broker.publish(record['destination'], record['body'], attributes, config)
         return self.outbox.mark_published(record['id'], config, fencing_token=kwargs.get('fencing_token'))
+
+    def _after_failed_record(self, record, error, config=None, **kwargs):
+        try:
+            seen = self.outbox.record_failure(record['id'], f'{type(error).__name__}: {error}'[:500], config)
+            limit = int(resolve_config('outbox_max_attempts', config, kwargs))
+            if not seen or not limit or seen['attempts'] < limit:
+                return False
+            waited = time.time() - float(seen['first_failed_at'])
+            if not isinstance(error, _DETERMINISTIC_ERRORS) and \
+                    waited < float(resolve_config('outbox_park_after_seconds', config, kwargs)):
+                return False
+            if not self.outbox.park(record['id'], config):
+                return False
+            logging.error('outbox record %s is parked after %s attempts: %s', record['id'], seen['attempts'], error)
+            return True
+        except Exception:                       # counting is not worth stopping the sweep
+            logging.exception('the failure of outbox record %s was not counted', record.get('id'))
+            return False

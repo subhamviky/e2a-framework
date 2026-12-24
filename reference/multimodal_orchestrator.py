@@ -15,6 +15,7 @@ import os
 from typing import Any, Dict, Optional, TypedDict
 
 from e2a import Route, Steps
+from e2a.context import ToolDenied
 
 from src.e2a_base import (
     BulkheadFullError,
@@ -40,8 +41,6 @@ class OrchestratorState(TypedDict, total=False):
     intent_score: float
     tool_name: str
     tool_payload: Dict[str, Any]
-    mcp_server_url: str
-    mcp_tool_name: str
     audio_uri: str
     image_uri: str
     document_uri: str
@@ -125,19 +124,22 @@ class _ToolAgent(BaseAgent):
     def _build_messages(self, state, ctx):
         return None
 
-    def _call(self, service, state, ctx, config):
+    def _call(self, service, name, state, ctx, config):
         # the request's key lets the tool recognise a repeat; it must not switch on the tool's own retries
         return service.execute(state.get("tool_payload", {}), config, ctx=ctx,
                                idempotency_key=ctx.idempotency_key, retries=0)
 
-    def _act(self, state, ctx):
+    def _act(self, state, ctx, io_modify):
         # _get_tool_service() is the same registry-resolution function _resolve_tool_call()
         # calls internally (Section 2.8), with the transport pinned, so the long-lived
         # instance per dependency (and its circuit and retry budget) is reused.
-        config = dict(ctx.settings)
-        service = _get_tool_service(state["tool_name"], config, transport=self.transport)
+        config, name = dict(ctx.settings), state["tool_name"]
+        # v1.22.0 (E2A-039): the request names the tool, so the agent's own list of tools must allow it
+        if not io_modify.allows(name):
+            raise ToolDenied(f"tool '{name}' is not allowed for {self.agent_name}")
+        service = _get_tool_service(name, config, transport=self.transport)
         try:
-            result = _run_tool(self._call(service, state, ctx, config), config, {"deadline": ctx.deadline})
+            result = _run_tool(self._call(service, name, state, ctx, config), config, {"deadline": ctx.deadline})
         except (PermissionError, ValueError, CircuitOpenError, BulkheadFullError):
             raise       # a refusal: final for the first two, never sent (so free to try again) for the others
         except Exception as error:      # the call may have taken effect: reconcile, never send it again
@@ -161,13 +163,14 @@ class MCPToolAgent(_ToolAgent):
     agent_name = "MCPToolAgent"
     transport = "mcp"
 
-    def _call(self, service, state, ctx, config):
-        # mcp_server_url / mcp_tool_name follow the same kwargs MCPToolService._get_endpoint()
-        # and _build_payload() read (Section 3, MCPToolService).
+    def _call(self, service, name, state, ctx, config):
+        # v1.22.0 (E2A-039): the server and the tool's name there come from mcp_server_registry (or the
+        # configured mcp_server_url), never from the request: the call carries the service's token.
+        entry = resolve_config("mcp_server_registry", config).get(name) or {}
         return service.execute(state.get("tool_payload", {}), config, ctx=ctx,
                                idempotency_key=ctx.idempotency_key, retries=0,
-                               mcp_server_url=state.get("mcp_server_url"),
-                               mcp_tool_name=state.get("mcp_tool_name", state.get("tool_name")))
+                               mcp_server_url=entry.get("mcp_server_url"),
+                               mcp_tool_name=entry.get("mcp_tool_name", name))
 
 
 class GenericLLMOnlyAgent(LLMOnlyAgent):
@@ -263,6 +266,19 @@ class FallbackAgent(BaseAgent):
 # execute() itself is inherited unchanged, never overridden here, exactly
 # as Section 4.3 requires ("the public method is never overridden").
 # ======================================================================
+TOOL_INTENTS = ("MCP_TOOL_CALL", "API_TOOL_CALL")
+
+
+class _ByScore:
+    """A tool call whose score is in the state, which _get_agent() does not see: decided when it runs."""
+
+    def __init__(self, agent, fallback, confident):
+        self.agent, self.fallback, self.confident = agent, fallback, confident
+
+    def run(self, state, config=None, **kwargs):
+        return (self.agent if self.confident(state) else self.fallback).run(state, config, **kwargs)
+
+
 class MultiAgentOrchestratorWorkflow(BaseWorkflow):
     workflow_name = "MultiAgentOrchestratorWorkflow"
 
@@ -292,6 +308,13 @@ class MultiAgentOrchestratorWorkflow(BaseWorkflow):
             registry = {}
         return Route("dispatch", by="intent", agents=registry, default=self.fallback_agent)
 
+    def _confident(self, state, **kwargs) -> bool:
+        """May this tool call run (v1.22.0, E2A-012)? The router's score is the intent_score argument,
+        else state['intent_score']. Without a score, a tool call goes to the fallback. The route and
+        the idempotency claim both ask here, so they cannot disagree."""
+        score = kwargs.get("intent_score", state.get("intent_score"))
+        return score is not None and score >= self.min_confidence
+
     def _validate_workflow(self, workflow, config=None, **kwargs) -> bool:
         supported = {"classify_intent", "rag_agent", "mcp_tool_agent", "llm_only_agent",
                      "api_tool_agent", "fallback", "__start__", "__end__"}
@@ -299,14 +322,16 @@ class MultiAgentOrchestratorWorkflow(BaseWorkflow):
                 and kwargs.get("required_nodes", set()).issubset(supported))
 
     def _get_agent(self, intent, config=None, **kwargs):
-        return self._dispatch_route(**kwargs).agent_for({"intent": intent})
+        agent = self._dispatch_route(**kwargs).agent_for({"intent": intent})
+        if "intent_score" in kwargs or intent not in TOOL_INTENTS:
+            return agent
+        return _ByScore(agent, self.fallback_agent, self._confident)
 
     def _requires_idempotency_claim(self, state, config=None, **kwargs) -> bool:
         """Only tool-call intents can have a material side effect. RAG,
         LLM-only and fallback answers are generative reads and are never
         replayed from a stored answer."""
-        return state.get("intent") in ("MCP_TOOL_CALL", "API_TOOL_CALL") \
-            and kwargs.get("intent_score", 1.0) >= self.min_confidence
+        return state.get("intent") in TOOL_INTENTS and self._confident(state, **kwargs)
 
     def _generate_idempotency_key(self, state, config=None, **kwargs) -> str:
         import hashlib
@@ -360,7 +385,7 @@ if __name__ == "__main__":
         ("LLM_ONLY", 0.9), ("UNKNOWN_INTENT", 0.9), ("RAG_GROUNDED", 0.5),
     ]:
         wf = MultiAgentOrchestratorWorkflow(_StubRAGPipeline(), _StubRouter(intent, score))
-        cfg = {"llm_service": _StubLLMService({"enable_semantic_cache": False})}
+        cfg = {"llm_service": _StubLLMService({"enable_semantic_cache": False}), "tool_base_url": "https://tools.invalid"}
         state = {"tenant_id": "acme", "query": "test", "tool_name": "check_stock",
                  "tool_payload": {"sku": "SKU-1"}, "intent": intent, "text": "hello"}
         result = wf.execute(state, config=cfg, intent_score=score)

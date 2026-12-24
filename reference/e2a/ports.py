@@ -328,6 +328,20 @@ class BaseIdempotencyStore(ABC):
         return self.claim(idempotency_key, config, **kwargs).status == ClaimStatus.CLAIMED
 
 
+def complete_claim(store: 'BaseIdempotencyStore', idempotency_key: str, result: Any,
+                   config: Dict[str, Any] = None, **kw) -> bool:
+    """complete() after an effect that happened (v1.22.0, E2A-069). A result that the store cannot hold
+    (too large, not JSON) must not leave the claim open, or the effect could run again: the claim is
+    completed with a short note instead, and a repeat gets {'result_not_stored': True} and the outcome."""
+    try:
+        return store.complete(idempotency_key, result, config=config, **kw)
+    except (ValueError, TypeError) as error:
+        logging.error('the result of %r is not stored: %s', idempotency_key, error)
+        outcome = result.get('outcome') if isinstance(result, dict) else None
+        note = {'result_not_stored': True, **({'outcome': str(getattr(outcome, 'value', outcome))} if outcome else {})}
+        return store.complete(idempotency_key, note, config=config, **kw)
+
+
 class BaseCheckpointStore(ABC):
     """Where a paused workflow waits for a human decision (v1.2, design note 01, E-17).
     A checkpoint is {'checkpoint_id', 'tenant_id', 'status': 'PENDING', 'step', 'state',
@@ -463,7 +477,11 @@ class BaseOutboxSweeper(ABC, _PropagationMixin):
 
     def sweep(self, config: Dict[str, Any] = None, correlation_id: str = None,
               **kwargs) -> Dict[str, Any]:
-        """Template method. kwargs: batch_size, max_age_seconds."""
+        """Template method. kwargs: batch_size, max_age_seconds.
+
+        v1.22.0 (E2A-051): a record that cannot be published does not stop the ones behind it. Its
+        error is in report['errors'], and report['parked'] lists the records that the sweeper put aside.
+        status is SWEPT, FAILED (nothing published and at least one error), LEASE_LOST or SKIPPED_LOCKED."""
         config = config or {}
         correlation_id = correlation_id or str(uuid.uuid4())
         handle = None
@@ -477,23 +495,37 @@ class BaseOutboxSweeper(ABC, _PropagationMixin):
             renew_every = float(resolve_config('lease_renew_interval_seconds', config, kwargs))
             last_renew = time.monotonic()
             pending = self._fetch_pending_records(config, **kwargs)
-            published, failed = 0, []
+            published, failed, errors, parked = 0, [], {}, []
             for record in pending:
                 if handle and time.monotonic() - last_renew >= renew_every:
                     if not self.lock.renew(handle, config=config):
                         handle = None   # lease lost: stop, do not release someone else's
-                        return {'status': 'LEASE_LOST', 'correlation_id': correlation_id,
-                                'published': published, 'failed_keys': failed}
+                        return {'status': 'LEASE_LOST', 'correlation_id': correlation_id, 'published': published,
+                                'failed_keys': failed, 'errors': errors, 'parked': parked}
                     last_renew = time.monotonic()
-                if self._publish_pending_record(record, config, fencing_token=fencing, **kwargs):
+                try:
+                    sent = self._publish_pending_record(record, config, fencing_token=fencing, **kwargs)
+                except Exception as error:
+                    failed.append(record.get('id'))
+                    errors[str(record.get('id'))] = f'{type(error).__name__}: {error}'[:500]
+                    logging.error('outbox record %s was not published: %s', record.get('id'), error)
+                    if self._after_failed_record(record, error, config, fencing_token=fencing, **kwargs):
+                        parked.append(record.get('id'))
+                    continue
+                if sent:
                     published += 1
                 else:
                     failed.append(record.get('id'))
-            return {'status': 'SWEPT', 'correlation_id': correlation_id,
-                    'published': published, 'failed_keys': failed}
+            return {'status': 'FAILED' if errors and not published else 'SWEPT', 'correlation_id': correlation_id,
+                    'published': published, 'failed_keys': failed, 'errors': errors, 'parked': parked}
         finally:
             if self.lock and handle:
                 self.lock.release(handle, config=config)
+
+    def _after_failed_record(self, record: Dict[str, Any], error: Exception, config: Dict[str, Any] = None,
+                             **kwargs) -> bool:
+        """Hook (v1.22.0): count the failure; True when the record was parked. Default: it stays pending."""
+        return False
 
     @abstractmethod
     def _fetch_pending_records(self, config: Dict[str, Any] = None, **kwargs) -> list:

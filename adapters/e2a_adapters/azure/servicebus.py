@@ -18,19 +18,27 @@ Credentials: a connection string when one is configured (the emulator), else Ent
 the platform identity (servicebus_namespace).
 """
 import json
+import logging
 import threading
 import uuid
 from collections import OrderedDict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, NamedTuple, Tuple
 
 from e2a import BrokerMessage, resolve_config
 from e2a.messaging import BaseMessageBroker
 
 from .. import config_keys  # noqa: F401
+from .._body import decode_body
 
 
 def _text(value: Any) -> str:
     return value.decode('utf-8') if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+class _Held(NamedTuple):
+    """A message and the receiver that delivered it: only that receiver can settle it."""
+    message: Any
+    receiver: Any
 
 
 class ServiceBusBroker(BaseMessageBroker):
@@ -95,41 +103,50 @@ class ServiceBusBroker(BaseMessageBroker):
             sender.send_messages(message)
         return mid
 
-    def _convert(self, m, source: str) -> BrokerMessage:
+    def _convert(self, m, source: str, receiver: Any) -> BrokerMessage:
         body = b''.join(bytes(part) for part in m.body) if not isinstance(m.body, (bytes, str)) else m.body
         attrs = {_text(k): _text(v) for k, v in (m.application_properties or {}).items()}
         if m.dead_letter_reason and 'dead_letter_reason' not in attrs:
             attrs['dead_letter_reason'] = m.dead_letter_reason
-        return BrokerMessage(str(m.message_id), json.loads(_text(body)), attrs, m.delivery_count, source, m)
+        content, problem = decode_body(body)                 # one bad body never hides the others (E2A-047)
+        return BrokerMessage(str(m.message_id), content, {**attrs, **problem}, m.delivery_count, source, _Held(m, receiver))
 
     def _receive(self, source: str, dead: bool, max_messages: int, wait_seconds: float) -> List[BrokerMessage]:
         with self._lock:
-            got = self._receiver(source, dead).receive_messages(max_message_count=max(1, int(max_messages)),
-                                                                max_wait_time=max(0.5, float(wait_seconds)))
-        return [self._convert(m, source) for m in got]
+            receiver = self._receiver(source, dead)
+            got = receiver.receive_messages(max_message_count=max(1, int(max_messages)),
+                                            max_wait_time=max(0.5, float(wait_seconds)))
+        return [self._convert(m, source, receiver) for m in got]
+
+    def _settle(self, message: BrokerMessage, method: str, **kwargs) -> None:
+        """Settle on the receiver that delivered the message (v1.14.0, E2A-052). Delivery numbers start again
+        on every connection, so another receiver would settle another message. When the receiver is closed,
+        the broker has released the message and delivers it again; the claim then says what happened."""
+        held = message.receipt
+        with self._lock:
+            if not any(held.receiver is r for r in self._receivers.values()):
+                logging.warning('message %s was not settled (%s): its receiver is closed, the broker delivers it '
+                                'again. Raise max_receivers above the number of sources', message.id, method)
+                return
+            getattr(held.receiver, method)(held.message, **kwargs)
 
     def receive(self, source, max_messages=10, wait_seconds=0.0, config=None):
         return self._receive(source, False, max_messages, wait_seconds)
 
     def ack(self, source, message, config=None):
-        with self._lock:
-            self._receiver(source).complete_message(message.receipt)
+        self._settle(message, 'complete_message')
 
     def nack(self, source, message, delay_seconds=0.0, config=None):
-        with self._lock:
-            self._receiver(source).abandon_message(message.receipt)
+        self._settle(message, 'abandon_message')
 
     def dead_letter(self, source, message, reason, config=None):
-        with self._lock:
-            self._receiver(source).dead_letter_message(message.receipt, reason=str(reason)[:1000],
-                                                       error_description=str(reason)[:1000])
+        self._settle(message, 'dead_letter_message', reason=str(reason)[:1000], error_description=str(reason)[:1000])
 
     def receive_dead_letters(self, source, max_messages=10, config=None):
         return self._receive(source, True, max_messages, 0.5)
 
     def ack_dead_letter(self, source, message, config=None):
-        with self._lock:
-            self._receiver(source, True).complete_message(message.receipt)
+        self._settle(message, 'complete_message')
 
     def close(self) -> None:
         with self._lock:

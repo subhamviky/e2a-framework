@@ -34,7 +34,7 @@ from ._contract import call_hook, declares_ctx
 from .context import MessageLog, RequestContext
 from .observability import BaseObservability
 from .agents import BaseAgent
-from .ports import BaseCheckpointStore, BaseIdempotencyStore
+from .ports import BaseCheckpointStore, BaseIdempotencyStore, complete_claim
 from .stages import GovernanceRefusal
 
 
@@ -304,7 +304,10 @@ class BaseWorkflow(ABC, _PropagationMixin):
             trace={'resumed_from': checkpoint['correlation_id'], 'checkpoint_id': checkpoint_id},
             overrides=kwargs)
         if not self._authorize_decision(checkpoint, decision, ctx):
-            raise ResumeRefused('the decider may not decide this checkpoint', 'resume', code='DECIDER_REFUSED')
+            raise ResumeRefused('the decider may not decide this checkpoint' + (
+                '' if checkpoint.get('requested_by') else
+                ': the request named no requester (requested_by or user_id), so four eyes cannot be checked'),
+                'resume', code='DECIDER_REFUSED')
         approved = bool(decision.get('approved'))
         if not store.decide(checkpoint_id, 'APPROVED' if approved else 'REJECTED', decision.get('decided_by'),
                             config, tenant_id=tenant_id):
@@ -324,13 +327,16 @@ class BaseWorkflow(ABC, _PropagationMixin):
 
     def _authorize_decision(self, checkpoint: Dict[str, Any], decision: Dict[str, Any], ctx) -> bool:
         """Protected hook (v1.2): may this decider decide? Default: four eyes, a named
-        decider who is not the requester. Override for roles, limits, delegation."""
-        decider = decision.get('decided_by')
-        return bool(decider) and decider != checkpoint.get('requested_by')
+        decider who is not the requester. Without a known requester nobody can be shown to be
+        a second person, so the decision is refused (v1.22.0, E2A-029). Override for roles,
+        limits, delegation, or requests that no person makes."""
+        decider, requester = decision.get('decided_by'), checkpoint.get('requested_by')
+        return bool(decider) and bool(requester) and decider != requester
 
     def _rehydrate_state(self, checkpoint: Dict[str, Any], decision: Dict[str, Any], ctx) -> Dict[str, Any]:
         """Protected hook (v1.2): the state the paused step continues with. Default: the
-        stored state plus the decision (approval_granted lets the approval stage pass)."""
+        stored state plus the decision (approval_granted lets the approval stage pass, until
+        the approved material step has run: one approval, one posting)."""
         return dict(checkpoint['state'], approval_granted=bool(decision.get('approved')),
                     approved_by=decision.get('decided_by'))
 
@@ -384,11 +390,15 @@ class BaseWorkflow(ABC, _PropagationMixin):
         store = config.get('checkpoint_store')
         if not isinstance(store, BaseCheckpointStore):
             return
+        requester = state.get('requested_by', state.get('user_id'))
+        if not requester:
+            logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
+                            'check will refuse every decision', type(self).__name__)
         checkpoint_id = str(uuid.uuid4())
         store.save({'checkpoint_id': checkpoint_id, 'tenant_id': ctx.tenant_id, 'status': 'PENDING',
                     'step': step_name, 'state': snapshot, 'idempotency_key': ctx.idempotency_key,
                     'correlation_id': ctx.correlation_id, 'fingerprint': fingerprint, 'effect': effect,
-                    'requested_by': state.get('requested_by', state.get('user_id')),
+                    'requested_by': requester,
                     'reason': getattr(interrupt, 'reason', str(interrupt)), 'created_at': time.time()},
                    config, tenant_id=ctx.tenant_id)
         state['checkpoint_id'] = checkpoint_id
@@ -443,6 +453,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     '_get_agent', 'get_agent', (s.get('intent'), config), legacy,
                     intent=s.get('intent'), state=s, ctx=run['ctx'], config=config)))
             records = state.setdefault('steps', [])
+            granted, spent = bool(state.get('approval_granted')), False
             for i in range(workflow.index(start_at) if start_at else 0, len(workflow.steps)):
                 step = workflow.steps[i]
                 if not run['decided'] and i >= workflow.claim_at:
@@ -452,6 +463,8 @@ class BaseWorkflow(ABC, _PropagationMixin):
                 if step.when is not None and not step.when(state):
                     records.append({'step': step.name, 'status': 'SKIPPED'})
                     continue
+                if granted:             # v1.22.0 (E2A-028): the approval was for one posting, not for the next
+                    state['approval_granted'] = not (spent and step.material)
                 agent = step.agent_for(state)
                 started = time.time()
                 state.pop('evaluation', None)
@@ -470,6 +483,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     self.__checkpoint(_snapshot(state), state, run['ctx'], step.name, d, config, run['fingerprint'],
                                       run['effect'])
                     raise
+                spent |= granted and step.material
                 if run['owned']:            # a later step may report another outcome: the commit still counts
                     run['committed'] |= self._physical_outcome(state, config) == PhysicalOutcome.COMMITTED
                 # BaseAgent.run() records why it failed; an agent-like object only appends to failed_keys
@@ -571,7 +585,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                             lease_seconds=int(ctx.setting('idempotency_lease_seconds')),
                             ttl_seconds=int(ctx.setting('idempotency_ttl_seconds')), recover=True, **kw)
         if claim.status == ClaimStatus.CLAIMED:
-            store.complete(checkpoint['idempotency_key'],
+            complete_claim(store, checkpoint['idempotency_key'],
                            dict(self._replayable_result(state, config), outcome=checkpoint['effect']),
                            config=config, **kw)
 
@@ -639,7 +653,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
             store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)   # parked for reconciliation
         elif committed or outcome == PhysicalOutcome.COMMITTED:
             # the effect happened: a failure elsewhere in the run never releases the key for a repeat
-            store.complete(key, self._replayable_result(state, config), **kw)
+            complete_claim(store, key, self._replayable_result(state, config), **kw)
         elif failed_keys:
             # v1.9.0 (E2A O-3, family X-9): an agent records why it failed (state['failure']); a
             # refusal that is not retryable, or a deterministic error, settles final
@@ -649,4 +663,4 @@ class BaseWorkflow(ABC, _PropagationMixin):
                 retryable = bool((state.get('failure') or {}).get('retryable', True))
             store.fail(key, retryable=retryable, **kw)
         else:
-            store.complete(key, self._replayable_result(state, config), **kw)
+            complete_claim(store, key, self._replayable_result(state, config), **kw)

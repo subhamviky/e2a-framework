@@ -5,6 +5,7 @@
 # BaseOrchestrator/BaseCommandService/BaseQueryService for deterministic,
 # non-LLM request paths.
 
+import copy
 import os
 import json
 import uuid
@@ -19,6 +20,9 @@ from e2a_base import (resolve_config,   # central config registry (E2A_CONFIG) â
                       BaseTransactionalStore, ConcurrencyConflict, CommitResult,
                       PhysicalOutcome, _DETERMINISTIC_ERRORS,   # shared concurrency contracts
                       DehydrationInterrupt, NFRViolationError)   # v1.20.0: one definition for both profiles
+from e2a.observability import BaseObservability as _AgenticObservability
+from e2a.ports import BaseCheckpointStore, complete_claim
+from e2a.workflows import ResumeRefused
 
 logging.basicConfig(level=logging.INFO)
 
@@ -155,7 +159,9 @@ class BaseGovernanceFramework(ABC):
         config = config or {}
         self.__enforce_tenant_quota(state, io_config)
 
-        if state.get('requires_manual_approval') and not state.get('approval_granted'):
+        # v1.22.0 (E2A-009): approved comes from BaseOrchestrator.resume(), never from the request
+        approved = bool(kwargs.pop('approved', False))
+        if not approved and (state.get('requires_manual_approval') or self._requires_approval(state, config, **kwargs)):
             self.__trigger_dehydration(state, config, **kwargs)
 
         if state.get('pending_external_call'):
@@ -163,6 +169,12 @@ class BaseGovernanceFramework(ABC):
 
         state = self._execute_semantic_firewall(state, config, **kwargs)
         return state
+
+    def _requires_approval(self, state: Dict[str, Any], config: Dict[str, Any], **kwargs) -> bool:
+        """Hook (v1.22.0): does the policy want a person to approve this command? Decide from the
+        business content and your configuration, for example amount > limit. The request can ask
+        for an approval (requires_manual_approval), but it cannot decline one. Default: False."""
+        return False
 
     def __enforce_tenant_quota(self, state: Dict[str, Any], io_config: Dict[str, Any]) -> None:
         # Deterministic-service equivalent of the agentic profile's token
@@ -243,13 +255,99 @@ class BaseValidationService(ABC, _PropagationMixin):
 # ==================================================
 # 4. Orchestration (Tier 2 Compute) â€” BaseOrchestrator
 # ==================================================
+# written by a pause and by resume(); removed from every incoming request
+_APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id')
+
+
 class BaseOrchestrator(ABC, _PropagationMixin):
     """Tier 2 lifecycle manager. Replaces BaseWorkflow: routes to
     BaseCommandService or BaseQueryService instead of a BaseAgent, and never
     issues an LLM call."""
 
     def execute(self, state: Dict[str, Any], config: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        """Public entry point. An approval in the request does not count: only resume() approves
+        (v1.22.0, E2A-009)."""
+        given = [name for name in _APPROVAL_FIELDS if state.pop(name, None)]
+        if 'approval_granted' in given:
+            logging.warning('%s: approval_granted in the request is ignored; only resume() approves',
+                            type(self).__name__)
+        return self.__run(state, config, kwargs)
+
+    def resume(self, checkpoint_id: str, decision: Dict[str, Any], config: Dict[str, Any] = None,
+               tenant_id: str = None, **kwargs) -> Dict[str, Any]:
+        """Public entry point (v1.22.0, E2A-009): decide a command that waits for approval, as
+        BaseWorkflow.resume() does. decision = {'approved': bool, 'decided_by': str}. The checkpoint
+        belongs to this tenant and is decided exactly once; the decider is not the requester. An
+        approved command runs from its start with the stored request, under its original key. A
+        rejected one runs nothing. Needs config['checkpoint_store'] (a BaseCheckpointStore).
+        Raises ResumeRefused (code UNKNOWN_CHECKPOINT | ALREADY_DECIDED | DECIDER_REFUSED)."""
         config = config or {}
+        if not tenant_id:
+            raise ValueError('resume(): a tenant_id is required')
+        store = config.get('checkpoint_store')
+        if not isinstance(store, BaseCheckpointStore):
+            raise ValueError('resume() needs config["checkpoint_store"] (a BaseCheckpointStore)')
+        checkpoint = store.load(checkpoint_id, config, tenant_id=tenant_id)
+        if checkpoint is None:
+            raise ResumeRefused(f'no checkpoint {checkpoint_id} for this tenant', 'resume', code='UNKNOWN_CHECKPOINT')
+        if checkpoint['status'] != 'PENDING':
+            raise ResumeRefused(f'checkpoint {checkpoint_id} was already decided', 'resume', code='ALREADY_DECIDED')
+        if not self._authorize_decision(checkpoint, decision, config, **kwargs):
+            raise ResumeRefused('the decider may not decide this checkpoint' + (
+                '' if checkpoint.get('requested_by') else
+                ': the request named no requester (requested_by or user_id), so four eyes cannot be checked'),
+                'resume', code='DECIDER_REFUSED')
+        approved = decision.get('approved') is True
+        if not store.decide(checkpoint_id, 'APPROVED' if approved else 'REJECTED', decision.get('decided_by'),
+                            config, tenant_id=tenant_id):
+            raise ResumeRefused(f'checkpoint {checkpoint_id} was decided concurrently', 'resume',
+                                code='ALREADY_DECIDED')
+        state = dict(checkpoint['state'], tenant_id=tenant_id, checkpoint_id=checkpoint_id,
+                     approved_by=decision.get('decided_by'))
+        if not approved:
+            state.pop('approved_by')
+            state.update(status='REJECTED', message_log=[], failed_keys=[])
+            return state
+        return self.__run(state, config, dict(kwargs, idempotency_key=checkpoint['idempotency_key']), approved=True)
+
+    def _authorize_decision(self, checkpoint: Dict[str, Any], decision: Dict[str, Any],
+                            config: Dict[str, Any] = None, **kwargs) -> bool:
+        """Hook (v1.22.0): may this decider decide? Default: a named person who is not the requester."""
+        decider, requester = decision.get('decided_by'), checkpoint.get('requested_by')
+        return bool(decider) and bool(requester) and decider != requester
+
+    def __check_engines(self, config):
+        """v1.22.0 (E2A-057): an engine of another class was skipped without a word, and with it the
+        approval, the audit log or the protection against repeats."""
+        for name, kinds in (('governance_engine', (BaseGovernanceFramework,)),
+                            ('observability_engine', (BaseObservability, _AgenticObservability)),
+                            ('idempotency_store', (BaseIdempotencyStore,)),
+                            ('checkpoint_store', (BaseCheckpointStore,))):
+            engine = config.get(name)
+            if engine is not None and not isinstance(engine, kinds):
+                raise TypeError(f"config['{name}'] is a {type(engine).__module__}.{type(engine).__qualname__}, not a "
+                                f"{kinds[0].__module__}.{kinds[0].__name__}: this profile would ignore it")
+
+    def __checkpoint(self, request, state, ctx, reason, config):
+        store = config.get('checkpoint_store')
+        if store is None:
+            logging.warning('%s: paused for approval without config["checkpoint_store"]: the command cannot be '
+                            'resumed', type(self).__name__)
+            return
+        checkpoint_id = str(uuid.uuid4())
+        requester = request.get('requested_by', request.get('user_id'))
+        if not requester:
+            logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
+                            'check will refuse every decision', type(self).__name__)
+        store.save({'checkpoint_id': checkpoint_id, 'tenant_id': ctx['tenant_id'], 'status': 'PENDING', 'step': None,
+                    'state': request, 'idempotency_key': ctx['idempotency_key'],
+                    'correlation_id': ctx['correlation_id'], 'requested_by': requester, 'reason': reason,
+                    'created_at': time.time()}, config, tenant_id=ctx['tenant_id'])
+        state['checkpoint_id'] = checkpoint_id
+
+    def __run(self, state, config, kwargs, approved=False):
+        config = config or {}
+        self.__check_engines(config)
         tenant_id = state.get('tenant_id')
         if not tenant_id:
             raise ValueError('state["tenant_id"] is required')
@@ -263,6 +361,8 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         failed_keys: List[str] = []
         is_read = self._is_read_scenario(state, config)
         request, requested_outcome = state, state.get('outcome')     # the caller's word, not commit evidence
+        stored = copy.deepcopy({k: v for k, v in state.items() if k not in ('message_log', 'failed_keys')}) \
+            if config.get('checkpoint_store') is not None and not approved else None   # as it came in, for resume()
 
         common = dict(correlation_id=correlation_id, tenant_id=tenant_id,
                       io_config=io_config, idempotency_key=idempotency_key,
@@ -289,7 +389,8 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             gov_engine = config.get('governance_engine')
             if gov_engine and isinstance(gov_engine, BaseGovernanceFramework):
                 gate_kw = {k: v for k, v in common.items() if k != 'io_config'}   # io_config goes by position
-                state = gov_engine.enforce_governance_gate(state, io_config, config, **gate_kw)
+                state = gov_engine.enforce_governance_gate(state, io_config, config, **gate_kw,
+                                                           **({'approved': True} if approved else {}))
 
             if is_read:
                 self._log(message_log, correlation_id, 'INFO', 'routing_to_query_service')
@@ -302,6 +403,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
 
         except DehydrationInterrupt as d:
             self._log(message_log, correlation_id, 'INFO', 'orchestrator_dehydrated', reason=str(d))
+            self.__checkpoint(stored, state, common, str(d), config)
             state['status'] = 'AWAITING_WEBHOOK'
             dehydrated = True
         except ConcurrencyConflict as c:
@@ -325,7 +427,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             raise
         finally:
             obs_engine = config.get('observability_engine')
-            if obs_engine and isinstance(obs_engine, BaseObservability):
+            if isinstance(obs_engine, (BaseObservability, _AgenticObservability)):     # checked by __check_engines
                 obs_engine.record_telemetry(message_log, correlation_id, config, tenant_id=tenant_id)
             else:
                 for entry in message_log:
@@ -357,7 +459,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         """Stable hash of the command's business content; the same key with
         a different fingerprint is a CONFLICT, never a replay."""
         volatile = {'correlation_id', 'idempotency_key', 'message_log', 'failed_keys', 'deadline',
-                    'status', 'result', 'outcome', 'conflict'}
+                    'status', 'result', 'outcome', 'conflict', *_APPROVAL_FIELDS}
         body = {k: v for k, v in state.items() if k not in volatile}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -398,11 +500,11 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         elif outcome == PhysicalOutcome.UNKNOWN:
             store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)
         elif committed:                                # a failure elsewhere never releases a committed key
-            store.complete(key, self._replayable_result(state, config), **kw)
+            complete_claim(store, key, self._replayable_result(state, config), **kw)
         elif failed_keys:
             store.fail(key, retryable=not isinstance(error, _DETERMINISTIC_ERRORS), **kw)
         else:
-            store.complete(key, self._replayable_result(state, config), **kw)
+            complete_claim(store, key, self._replayable_result(state, config), **kw)
 
 
 # ==================================================

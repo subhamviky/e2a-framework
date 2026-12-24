@@ -187,12 +187,17 @@ class DynamoDBIdempotencyStore(_DynamoDB, BaseIdempotencyStore):
             if state == 'UNKNOWN' or expired:
                 if not kw.get('recover'):
                     return ClaimResult(ClaimStatus.RECOVERY_REQUIRED)
-                # a reconciler takes over, only from exactly the record it saw
+                # a reconciler takes over, only from exactly the record it saw. The lease belongs to it:
+                # with one owner text for both, state and owner look the same after a takeover (E2A-048)
+                lease_seen = item.get('lease_until')
                 taken = self._update(key, 'SET #ow = :owner, #st = :inprog, lease_until = :lease',
-                                     '#st = :seen AND #ow = :seen_owner',
+                                     '#st = :seen AND #ow = :seen_owner AND ' + (
+                                         'lease_until = :seen_lease' if lease_seen else
+                                         'attribute_not_exists(lease_until)'),
                                      {'#st': 'state', '#ow': 'owner'},
                                      {':owner': _s(owner), ':inprog': _s('IN_PROGRESS'), ':lease': _n(now + lease),
-                                      ':seen': _s(state), ':seen_owner': item['owner']})
+                                      ':seen': _s(state), ':seen_owner': item['owner'],
+                                      **({':seen_lease': lease_seen} if lease_seen else {})})
                 if taken is not None:
                     return ClaimResult(ClaimStatus.CLAIMED, owner=owner)
                 continue                                   # someone else moved it: look again

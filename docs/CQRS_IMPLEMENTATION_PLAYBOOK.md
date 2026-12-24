@@ -146,7 +146,8 @@ class BaseGovernanceFramework(ABC):
                                  config=None, **kwargs) -> dict:
         config = config or {}
         self.__enforce_tenant_quota(state, io_config)
-        if state.get('requires_manual_approval') and not state.get('approval_granted'):
+        approved = bool(kwargs.pop('approved', False))       # from resume(), never from the request
+        if not approved and (state.get('requires_manual_approval') or self._requires_approval(state, config, **kwargs)):
             self.__trigger_dehydration(state, config, **kwargs)
         if state.get('pending_external_call'):
             self._verify_sandbox_profile(config, **kwargs)
@@ -884,7 +885,8 @@ class BaseGovernanceFramework(ABC):
         config = config or {}
         self.__enforce_tenant_quota(state, io_config)
 
-        if state.get('requires_manual_approval') and not state.get('approval_granted'):
+        approved = bool(kwargs.pop('approved', False))       # from resume(), never from the request
+        if not approved and (state.get('requires_manual_approval') or self._requires_approval(state, config, **kwargs)):
             self.__trigger_dehydration(state, config, **kwargs)
 
         if state.get('pending_external_call'):

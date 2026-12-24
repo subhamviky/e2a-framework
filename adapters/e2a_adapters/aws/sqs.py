@@ -17,6 +17,7 @@ from e2a import BrokerMessage, resolve_config
 from e2a.messaging import BaseMessageBroker
 
 from .. import config_keys  # noqa: F401
+from .._body import decode_body
 from .._lazy import Lazy
 
 
@@ -63,7 +64,8 @@ class SQSBroker(BaseMessageBroker):
         out = []
         for m in resp.get('Messages', []):
             attrs = {k: v.get('StringValue') for k, v in (m.get('MessageAttributes') or {}).items()}
-            out.append(BrokerMessage(m['MessageId'], json.loads(m['Body']), attrs,
+            body, problem = decode_body(m['Body'])           # one bad body never hides the others (E2A-047)
+            out.append(BrokerMessage(m['MessageId'], body, {**attrs, **problem},
                                      int((m.get('Attributes') or {}).get('ApproximateReceiveCount', 0)) or None,
                                      queue, m['ReceiptHandle']))
         return out

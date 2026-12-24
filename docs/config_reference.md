@@ -108,6 +108,8 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | consumer_batch_size | E2A_CONSUMER_BATCH_SIZE | 10 | v1.7.0: IdempotentConsumer / BrokerOutboxSweeper — messages or records per batch |
 | consumer_wait_seconds | E2A_CONSUMER_WAIT_SECONDS | 0.0 | v1.7.0: IdempotentConsumer.consume() — long-poll wait for a batch |
 | consumer_max_deliveries | E2A_CONSUMER_MAX_DELIVERIES | 5 | v1.7.0: a message delivered more often is dead-lettered (0 = no limit; brokers without a count are not limited) |
+| outbox_max_attempts | E2A_OUTBOX_MAX_ATTEMPTS | 10 | v1.22.0: BrokerOutboxSweeper parks a record that failed this often, so later records go on (0 = never) |
+| outbox_park_after_seconds | E2A_OUTBOX_PARK_AFTER_SECONDS | 3600.0 | v1.22.0: a record whose broker call fails is parked only after this time, so a short outage parks nothing |
 | consumer_resume_expired | E2A_CONSUMER_RESUME_EXPIRED | False | v1.7.2: true when the handler confirms what is already done itself (resumable): a redelivery may take over a claim whose owner stopped, instead of dead-lettering it for reconcile() |
 | consumer_retry_delay_seconds | E2A_CONSUMER_RETRY_DELAY_SECONDS | 5.0 | v1.7.0: a retried or deferred message becomes visible again after this |
 

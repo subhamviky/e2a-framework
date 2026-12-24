@@ -106,8 +106,10 @@ class BaseAgent(ABC, _PropagationMixin):
         gov_engine = gov_engine if isinstance(gov_engine, BaseGovernanceFramework) else None
         allowed = getattr(self, 'allowed_tools', None)
         name = getattr(self, 'agent_name', type(self).__name__)
-        if allowed is None and gov_engine is not None and name in (gov_engine.tool_policy or {}):
-            allowed = gov_engine.tool_policy[name]          # v1.2: the engine's per-agent tool policy
+        if allowed is None and gov_engine is not None and gov_engine.tool_policy:
+            # v1.2: the engine's per-agent tool policy. v1.22.0 (E2A-068): where a policy exists, an agent
+            # that it does not name (a new one, or a misspelled entry) gets no tool
+            allowed = gov_engine.tool_policy.get(name, ())
         trajectory = state.setdefault('trajectory', [])        # v1.9.0 (EV-01): the path of the run
         io_read = ReadAccess(ctx, config, allowed=allowed, messages=messages, trajectory=trajectory)
         io_modify = ModifyAccess(ctx, config, allowed=allowed, messages=messages, trajectory=trajectory)
