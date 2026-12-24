@@ -313,12 +313,14 @@ class BaseWorkflow(ABC, _PropagationMixin):
         state = self._rehydrate_state(checkpoint, decision, ctx)
         state['checkpoint_id'] = checkpoint_id
         if not approved:
+            if checkpoint.get('effect') == PhysicalOutcome.COMMITTED.value:
+                self.__settle_rejected(state, checkpoint, ctx, config)
             state.update(status='REJECTED', message_log=[], failed_keys=[])
             return state
         if checkpoint.get('step') is None:          # paused by a v1.1 workflow: run it again, approved
             return self.__run(state, config, dict(kwargs, ctx=ctx))
         return self.__execute_steps(state, config, kwargs, ctx=ctx, start_at=checkpoint['step'],
-                                    fingerprint=checkpoint.get('fingerprint'))
+                                    fingerprint=checkpoint.get('fingerprint'), effect=checkpoint.get('effect'))
 
     def _authorize_decision(self, checkpoint: Dict[str, Any], decision: Dict[str, Any], ctx) -> bool:
         """Protected hook (v1.2): may this decider decide? Default: four eyes, a named
@@ -378,14 +380,14 @@ class BaseWorkflow(ABC, _PropagationMixin):
                             f"for a workflow of declared steps: declare the v1.2 parameters ('state, ctx, ...')")
         return fn(*legacy_args, **legacy_kwargs)
 
-    def __checkpoint(self, snapshot, state, ctx, step_name, interrupt, config, fingerprint=None):
+    def __checkpoint(self, snapshot, state, ctx, step_name, interrupt, config, fingerprint=None, effect=None):
         store = config.get('checkpoint_store')
         if not isinstance(store, BaseCheckpointStore):
             return
         checkpoint_id = str(uuid.uuid4())
         store.save({'checkpoint_id': checkpoint_id, 'tenant_id': ctx.tenant_id, 'status': 'PENDING',
                     'step': step_name, 'state': snapshot, 'idempotency_key': ctx.idempotency_key,
-                    'correlation_id': ctx.correlation_id, 'fingerprint': fingerprint,
+                    'correlation_id': ctx.correlation_id, 'fingerprint': fingerprint, 'effect': effect,
                     'requested_by': state.get('requested_by', state.get('user_id')),
                     'reason': getattr(interrupt, 'reason', str(interrupt)), 'created_at': time.time()},
                    config, tenant_id=ctx.tenant_id)
@@ -400,7 +402,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                          idempotency_key=ctx.idempotency_key, tenant_id=ctx.tenant_id,
                          message_log=message_log, failed_keys=failed_keys, deadline=ctx.deadline, **kwargs)
 
-    def __execute_steps(self, state, config, kwargs, ctx=None, start_at=None, fingerprint=None):
+    def __execute_steps(self, state, config, kwargs, ctx=None, start_at=None, fingerprint=None, effect=None):
         """The v1.2 engine: declared steps under one context, deadline, log and claim."""
         given = ctx or kwargs.pop('ctx', None)
         tenant_id = given.tenant_id if given else state.get('tenant_id')
@@ -427,7 +429,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         store = config.get('idempotency_store')
         store = store if isinstance(store, BaseIdempotencyStore) else None
         run = {'ctx': ctx, 'decided': False, 'owned': False, 'short': None, 'fingerprint': fingerprint,
-               'resumed': bool(start_at), 'committed': False}
+               'resumed': bool(start_at), 'committed': False, 'effect': effect}
         legacy = dict(correlation_id=correlation_id, io_config=io_config, tenant_id=tenant_id,
                       message_log=message_log, **kwargs)
         dehydrated, last_error, interrupted = False, None, False
@@ -464,7 +466,9 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     # (reads only), so the approver sees the facts the decision is about; on
                     # resume the step runs again from its start
                     records.append({'step': step.name, 'agent': type(agent).__name__, 'status': 'PAUSED'})
-                    self.__checkpoint(_snapshot(state), state, run['ctx'], step.name, d, config, run['fingerprint'])
+                    run['effect'] = self.__effect_so_far(state, config, run)
+                    self.__checkpoint(_snapshot(state), state, run['ctx'], step.name, d, config, run['fingerprint'],
+                                      run['effect'])
                     raise
                 if run['owned']:            # a later step may report another outcome: the commit still counts
                     run['committed'] |= self._physical_outcome(state, config) == PhysicalOutcome.COMMITTED
@@ -505,7 +509,8 @@ class BaseWorkflow(ABC, _PropagationMixin):
                 self._flush_logs(message_log, config)
             if run['owned'] and not interrupted:
                 self.__settle_claim(store, run['ctx'].idempotency_key, tenant_id, correlation_id, state,
-                                    failed_keys, dehydrated, last_error, config, committed=run['committed'])
+                                    failed_keys, dehydrated, last_error, config, committed=run['committed'],
+                                    held=dehydrated and run['effect'] is not None)
             if failed_keys:
                 self._send_to_dlq(failed_keys, config)
             state['message_log'] = message_log
@@ -534,15 +539,41 @@ class BaseWorkflow(ABC, _PropagationMixin):
         claim = store.claim(key, config, tenant_id=ctx.tenant_id, owner=ctx.correlation_id,
                             fingerprint=run['fingerprint'],
                             lease_seconds=int(ctx.setting('idempotency_lease_seconds')),
-                            ttl_seconds=int(ctx.setting('idempotency_ttl_seconds')))
+                            ttl_seconds=int(ctx.setting('idempotency_ttl_seconds')),
+                            # v1.20.1 (E2A-027): only this workflow's own checkpoint takes back the key it held
+                            **({'recover': True} if run['effect'] is not None else {}))
         if claim.status == ClaimStatus.CLAIMED:
             run['owned'] = True
             if run['resumed']:              # the checkpoint's state is this workflow's own
-                run['committed'] = self._physical_outcome(state, config) == PhysicalOutcome.COMMITTED
+                run['committed'] = run['effect'] == PhysicalOutcome.COMMITTED.value or \
+                    self._physical_outcome(state, config) == PhysicalOutcome.COMMITTED
             else:
                 self.__drop_given_outcome(state)
         else:
             run['short'] = claim
+
+    def __effect_so_far(self, state, config, run) -> Optional[str]:
+        """At a pause: 'COMMITTED' or 'UNKNOWN' when this claim's work may already have had an effect."""
+        if not run['owned']:
+            return None
+        if self._physical_outcome(state, config) == PhysicalOutcome.UNKNOWN:
+            return PhysicalOutcome.UNKNOWN.value
+        return PhysicalOutcome.COMMITTED.value if run['committed'] else None
+
+    def __settle_rejected(self, state, checkpoint, ctx, config):
+        """v1.20.1 (E2A-027): the rest was rejected, but an earlier step's effect stands: the held key
+        completes, so a repeat gets the stored answer."""
+        store = config.get('idempotency_store')
+        if not isinstance(store, BaseIdempotencyStore):
+            return
+        kw = dict(tenant_id=ctx.tenant_id, owner=ctx.correlation_id)
+        claim = store.claim(checkpoint['idempotency_key'], config, fingerprint=checkpoint.get('fingerprint'),
+                            lease_seconds=int(ctx.setting('idempotency_lease_seconds')),
+                            ttl_seconds=int(ctx.setting('idempotency_ttl_seconds')), recover=True, **kw)
+        if claim.status == ClaimStatus.CLAIMED:
+            store.complete(checkpoint['idempotency_key'],
+                           dict(self._replayable_result(state, config), outcome=checkpoint['effect']),
+                           config=config, **kw)
 
     @staticmethod
     def __drop_given_outcome(state):
@@ -596,10 +627,13 @@ class BaseWorkflow(ABC, _PropagationMixin):
         return state
 
     def __settle_claim(self, store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config,
-                       committed=False):
+                       committed=False, held=False):
         kw = dict(config=config, tenant_id=tenant_id, owner=owner)
         outcome = self._physical_outcome(state, config)
-        if dehydrated:
+        if held:
+            # v1.20.1 (E2A-027): paused after an effect: a repeat gets RECOVERY_REQUIRED, only resume() goes on
+            store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)
+        elif dehydrated:
             store.fail(key, retryable=True, **kw)            # paused, not failed: claimable again on resume
         elif outcome == PhysicalOutcome.UNKNOWN:
             store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)   # parked for reconciliation

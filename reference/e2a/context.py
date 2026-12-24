@@ -153,6 +153,7 @@ class _Access:
         self._ctx, self._config, self._messages = ctx, dict(config), messages
         self._authorize = None
         self._trajectory = trajectory          # v1.9.0: every call recorded (state['trajectory'])
+        self.outcomes: List[PhysicalOutcome] = []    # v1.20.1: the typed outcome of every finished call
         self._tools = dict(tools if tools is not None else config.get('tools') or {})
         self._resources = dict(resources if resources is not None else config.get('resources') or {})
         self._allowed = set(allowed) if allowed is not None else None
@@ -193,6 +194,7 @@ class _Access:
         except Exception as error:
             self._record(name, payload, 'ERROR', type(error).__name__, started)
             raise
+        self.outcomes.append(PhysicalOutcome(result['outcome']))
         self._record(name, payload, PhysicalOutcome(result['outcome']).value, str(result.get('status', '')), started)
 
     def _prepare_call(self, name, payload):
@@ -287,6 +289,13 @@ class ModifyAccess(_Access):
     have been committed: reconcile, never re-send blindly under a new key)."""
     material = True
 
+    def recorded_outcome(self) -> Optional[PhysicalOutcome]:
+        """What the finished calls say together when the step itself failed (v1.20.1, E2A-026).
+        None without a call. Calls that disagree are UNKNOWN: neither "done" nor "safe to send
+        again" is true, so the request waits for reconciliation."""
+        kinds = set(self.outcomes)
+        return kinds.pop() if len(kinds) == 1 else PhysicalOutcome.UNKNOWN if kinds else None
+
     def call(self, name: str, payload: Mapping[str, Any], idempotency_key: Optional[str] = None) -> Dict[str, Any]:
         key, refusal = self._material_key(name, idempotency_key)
         return refusal or self._call(name, payload, idempotency_key=key)
@@ -300,6 +309,7 @@ class ModifyAccess(_Access):
         if not key:
             raise ValueError(f"material tool '{name}' needs an idempotency key")
         if self._ctx.expired():
+            self.outcomes.append(PhysicalOutcome.NOT_COMMITTED)
             return None, {'status': 'DEADLINE', 'physical_success': False,
                           'outcome': PhysicalOutcome.NOT_COMMITTED,
                           'error': 'request deadline passed before the call'}
