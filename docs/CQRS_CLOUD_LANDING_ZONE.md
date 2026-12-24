@@ -1,5 +1,9 @@
 # E2A CQRS Cloud Landing Zone
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [CQRS and adaptive agents manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_CQRS_and_Adaptive_Agents_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ## Current implementation and release context
 
 Keep transactional state, claims and outbox publication at the command service boundary. Read projections can lag and should be used with their documented freshness limits. Resolve an uncertain write through the authoritative store using the original operation key. Adaptive consumers may provide authorized investigation or proposals while the existing deterministic service applies policy and commits. The cloud mappings here are reference topologies. Use the [shared landing zone](CLOUD_LANDING_ZONE.md) to distinguish deployment evidence from illustrative mappings.

@@ -1,4 +1,9 @@
 # Enterprise-to-Agentic (E2A) Architecture Framework
+
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [E2A Core](https://subhamviky.github.io/e2a-docs/core/) · [API reference](https://subhamviky.github.io/e2a-docs/core/reference/) · [Core manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Core_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ### Implementation Playbook — Scaffold File, Class Contracts & Usage Guide
 
 > **Framework reference** — Repository: [github.com/subhamviky/e2a-framework](https://github.com/subhamviky/e2a-framework) · Reference implementation: [github.com/subhamviky/order-to-cash-agentic-ai](https://github.com/subhamviky/order-to-cash-agentic-ai) · Scaffold file: `e2a_base.py` — drop into any repo, inherit, override, run. · Document role: single, consolidated playbook. The Master Abstraction Reference defines WHAT the framework enforces; this Playbook defines HOW to implement it — including MCP server hosting and cross-class propagation as core, first-class content rather than addenda.

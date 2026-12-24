@@ -1,5 +1,9 @@
 # E2A AI-DLC Profile
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [Build manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Build_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ### High-Level and Low-Level Design
 
 *This document describes the E2A AI-DLC (AI-assisted Software Development Life Cycle) profile from problem statement to method-level contract: the composed, saga-governed build service that turns one developer request into a governed, verified repository by running G2C, P0, A2C and E2A in sequence. It is written so that a reader can form a complete mental model of the profile without opening the Python source, which remains the reference for line-level detail.*

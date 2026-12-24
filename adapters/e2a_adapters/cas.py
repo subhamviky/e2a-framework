@@ -107,9 +107,26 @@ class InMemoryCasBackend(CasBackend):
             return True
 
 
-def _write(backend: CasBackend, key: str, current, doc: Dict, ttl_at: Optional[float] = None) -> bool:
-    """Create when there was no document, else replace at the token that was read."""
-    return backend.create(key, doc, ttl_at) if current is None else backend.replace(key, doc, current[1], ttl_at)
+def _write(backend: CasBackend, key: str, current, doc: Dict, ttl_at: Optional[float] = None,
+           outbox=None, records=()) -> bool:
+    """Create when there was no document, else replace at the token that was read; with the outbox
+    records in the same atomic write, if there are any. True when THIS write was applied.
+
+    v1.13.1 (E2A-036): the document carries a write id that is new for each call. A cloud SDK sends a
+    write again when its response was lost; the second attempt then loses to the first. If the stored
+    document has this call's id, the write was applied and the race was not lost."""
+    doc = {**doc, 'write_id': uuid.uuid4().hex}
+    token = current[1] if current else None
+    if records:
+        done = backend.commit(key, doc, token, outbox, records)
+    elif current is None:
+        done = backend.create(key, doc, ttl_at)
+    else:
+        done = backend.replace(key, doc, token, ttl_at)
+    if done:
+        return True
+    stored = backend.get(key)
+    return bool(stored) and stored[0].get('write_id') == doc['write_id']
 
 
 def _exhausted(what: str):
@@ -159,7 +176,7 @@ class CasIdempotencyStore(BaseIdempotencyStore):
                 if not kw.get('recover'):
                     return ClaimResult(ClaimStatus.RECOVERY_REQUIRED)
                 taken = dict(r, state='IN_PROGRESS', owner=owner, lease_until=now + lease)
-                if b.replace(k, taken, current[1], r.get('expires_at')):
+                if _write(b, k, current, taken, r.get('expires_at')):
                     return ClaimResult(ClaimStatus.CLAIMED, owner=owner)
                 continue
             return ClaimResult(ClaimStatus.IN_PROGRESS, owner=r.get('owner'))
@@ -176,7 +193,7 @@ class CasIdempotencyStore(BaseIdempotencyStore):
             new = dict(r, state=state)
             if stored is not None:
                 new['result'] = stored
-            if b.replace(k, new, current[1], r.get('expires_at')):
+            if _write(b, k, current, new, r.get('expires_at')):
                 return True
         raise _exhausted(f'settling {idempotency_key!r}')
 
@@ -251,11 +268,7 @@ class CasTransactionalStore(BaseTransactionalStore):
             doc = {'value': text, 'version': (expected_version or 0) + 1}
             if token is not None or fence is not None:
                 doc['fence'] = int(token) if token is not None else int(fence)
-            if records:
-                written = b.commit(k, doc, current[1] if current else None, self.outbox, records)
-            else:
-                written = _write(b, k, current, doc)
-            if written:
+            if _write(b, k, current, doc, outbox=self.outbox, records=records):
                 return CommitResult('COMMITTED', version=doc['version'])
         raise _exhausted(f'commit of {key!r}')
 
@@ -296,7 +309,7 @@ class CasLease(BaseDistributedLock):
             if r.get('owner') != handle.owner_token or float(r.get('expires_at') or 0) <= now:
                 return False
             expires = now + float(ttl_seconds or 60)
-            if b.replace(k, dict(r, expires_at=expires), current[1]):
+            if _write(b, k, current, dict(r, expires_at=expires)):
                 handle.expires_at = expires
                 return True
         raise _exhausted(f'renew of {handle.key!r}')
@@ -307,7 +320,7 @@ class CasLease(BaseDistributedLock):
             current = b.get(k)
             if not current or current[0].get('owner') != handle.owner_token:
                 return
-            if b.replace(k, {'fence': int(current[0]['fence'])}, current[1]):
+            if _write(b, k, current, {'fence': int(current[0]['fence'])}):
                 return
 
 
@@ -357,6 +370,6 @@ class CasCheckpointStore(BaseCheckpointStore):
             if not current or current[0].get('status') != 'PENDING':
                 return False
             new = dict(current[0], status=status, decided_by=decided_by, decided_at=self.clock())
-            if b.replace(k, new, current[1], self._ttl_at()):
+            if _write(b, k, current, new, self._ttl_at()):
                 return True
         raise _exhausted(f'decision on checkpoint {checkpoint_id!r}')

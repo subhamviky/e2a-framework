@@ -1,5 +1,11 @@
 # E2A — Enterprise-to-Agentic Architecture Framework
 
+<!-- e2a-docs-link -->
+
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Quickstart](https://subhamviky.github.io/e2a-docs/core/quickstart/) · [E2A Core](https://subhamviky.github.io/e2a-docs/core/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [PDF manuals](https://github.com/subhamviky/e2a-docs/tree/main/pdf)
+
+<!-- /e2a-docs-link -->
+
 **Concrete agent application reference:** The [Concrete Agents design](https://github.com/subhamviky/e2a-managed-providers/blob/main/docs/design/CONCRETE_AGENTS_DESIGN.md) shows how finance specialists consume E2A contracts for bounded tool invocation, agent/MCP/direct routing, evidence validation and approval proposals. These examples demonstrate application responsibilities; they do not establish that every E2A governance seam is integrated in each example or that managed providers are deployed.
 
 ![E2A — Enterprise-to-Agentic Architecture Framework](docs/assets/e2a-banner.png)
@@ -87,19 +93,19 @@ These are tested contracts in a reference implementation with synthetic data, no
 
 ## Install
 
-**Install the current tag, `v1.20.1`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
+**Install the current tag, `v1.20.2`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
 
 
-    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.20.1"
+    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.20.2"
 
-Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.20.1" }`.
+Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.20.2" }`.
 The framework is the `e2a` package (`from e2a import BaseAgent, BaseWorkflow, Steps, Step`); the release
 gate is `from e2a.release import ProjectReleaseGate`; the `e2a_base` module re-exports the same names. Since v1.3 hooks use the v1.2 signature (`state, ctx, …`).
 
 **Production adapters (e2a-adapters, since v1.4.0):** DynamoDB (v1.4.0), Firestore and Cosmos DB (v1.5.0)
 implementations of the idempotency, transactional, lease and checkpoint ports; since v1.7.0 also the brokers
 (SQS/SNS, Pub/Sub, Service Bus), the secret stores and the cloud profiles `aws`, `gcp`, `azure`, in [`adapters/`](adapters/README.md),
-a separate distribution. Install it from the same Git tag. Its Python package version at `v1.20.1` remains `1.13.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.20.1#subdirectory=adapters"`;
+a separate distribution. Install it from the same Git tag. Its Python package version at `v1.20.2` is `1.13.1` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.20.2#subdirectory=adapters"`;
 pick the extras you need).
 Every adapter passes the port contract kit, `e2a.port_contract`.
 
@@ -111,7 +117,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. On the `v1.20.1` tag those Java packages remain `1.11.0`. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. On the `v1.20.2` tag those Java packages remain `1.11.0`. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -173,7 +179,8 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.20.1` (current; one effect per request when a step fails or a workflow pauses after a posting) | As `v1.20.0` | No DSA change |
+| `v1.20.2` (current; no lost or repeated effect after a lost database answer, a cancelled CQRS command or a cache failure) | As `v1.20.0` | No DSA change |
+| `v1.20.1` (one effect per request when a step fails or a workflow pauses after a posting) | As `v1.20.0` | No DSA change |
 | `v1.20.0` (`create_governed_agent`, shared CQRS error classes, seven fixes) | The A2C release that pins it is in A2C's changelog | No DSA change |
 | `v1.19.0` ([the configuration schema](#the-configuration-schema-v1190)) | No new generator. A2C keeps its own pin. | No DSA change |
 | `v1.18.0` (`PagedIndex`, `build_profile_llm`. v1.15.0–v1.17.0 are in the changelog) | No new generator. A2C keeps its own pin. | No DSA change |

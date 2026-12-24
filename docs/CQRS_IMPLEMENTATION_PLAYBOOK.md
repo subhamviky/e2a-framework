@@ -1,5 +1,9 @@
 # E2A CQRS Implementation Playbook
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [CQRS and adaptive agents manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_CQRS_and_Adaptive_Agents_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ## Current implementation and release context
 
 Keep known command and query operations deterministic. If an adaptive caller proposes a command, validate its typed arguments and identity, check authorization and current domain state, and bind any required human approval to the exact operation. Use the service's durable idempotency boundary and reconcile a lost response with the same operation key. The inline scaffold illustrates the documented design. Check [current CQRS source](../reference/e2a_cqrs_base.py) before implementing a contract.
@@ -228,7 +232,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
 
         # Commands claim their idempotency key atomically; reads need no claim.
         store = config.get('idempotency_store')
-        owned, dehydrated, last_error, conflicted = False, False, None, False
+        owned, dehydrated, last_error, conflicted, interrupted = False, False, None, False, False
         if not is_read and isinstance(store, BaseIdempotencyStore):
             claim = store.claim(
                 idempotency_key, config, tenant_id=tenant_id, owner=correlation_id,
@@ -268,7 +272,15 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         except Exception as e:
             last_error = e
             failed_keys.append(idempotency_key)
+            if getattr(e, 'physical_outcome', None) is not None:      # v1.20.2: failed after the save
+                state['outcome'] = PhysicalOutcome(e.physical_outcome).value
             self._handle_error(e, state, config, **common)
+        except BaseException:
+            # v1.20.2 (E2A-037), as in BaseWorkflow since v1.8.0: cancelled or exiting. Whether the
+            # command was saved is unknown, so the claim stays IN_PROGRESS until its lease ends, then
+            # answers RECOVERY_REQUIRED
+            interrupted = True
+            raise
         finally:
             obs_engine = config.get('observability_engine')
             if obs_engine and isinstance(obs_engine, BaseObservability):
@@ -276,7 +288,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             else:
                 for entry in message_log:
                     logging.info(entry)  # fallback
-            if owned:
+            if owned and not interrupted:
                 committed = (state.get('outcome') == PhysicalOutcome.COMMITTED
                              and (state is not request or requested_outcome != PhysicalOutcome.COMMITTED))
                 self.__settle_claim(store, idempotency_key, tenant_id, correlation_id, state,
@@ -372,6 +384,9 @@ In the `finally` block `__settle_claim()` closes the claim exactly once, owner-c
 
 | Run ended as | Settlement | Key afterwards |
 |---|---|---|
+| Stopped: cancelled, `SystemExit`, `KeyboardInterrupt` (v1.20.2) | None: whether it was saved is unknown | `IN_PROGRESS` until the lease ends, then `RECOVERY_REQUIRED` |
+| Outbox error after a versioned save (v1.20.2) | `fail(outcome=UNKNOWN)` | `RECOVERY_REQUIRED`: the event may be missing |
+| Cache error after the save (v1.20.2) | `complete()`; logged as `cache_sync_failed` | `REPLAY` |
 | Success | `complete(key, _replayable_result(state))` | `SUCCEEDED` — duplicates replay |
 | Typed `CONFLICT` (OCC / fencing) or `DehydrationInterrupt` | `fail(retryable=True)` | `FAILED_RETRYABLE` — claimable again |
 | `state['outcome'] == COMMITTED`, set during the run, although something else failed | `complete(key, _replayable_result(state))` | `SUCCEEDED` — duplicates replay, never repeat |
@@ -412,9 +427,22 @@ class BaseCommandService(ABC, _PropagationMixin):
         processed_dto = self._execute_business_logic(validated_input, config, **kwargs)
         # Conditional commit BEFORE the outbox write: the store's atomic
         # compare-and-set is the authority; a loser raises ConcurrencyConflict.
-        self._commit_versioned(processed_dto, config, **kwargs)
-        self._execute_outbox_commit(processed_dto, config, **kwargs)
-        self._synchronize_cache(processed_dto, config, **kwargs)
+        saved = self._commit_versioned(processed_dto, config, **kwargs)
+        try:
+            self._execute_outbox_commit(processed_dto, config, **kwargs)
+        except Exception as e:
+            if saved is not None:
+                # v1.20.2 (E2A-038): the change is saved, its event may be missing: neither done nor
+                # safe to repeat, so the key waits for reconciliation
+                e.physical_outcome = PhysicalOutcome.UNKNOWN
+            raise
+        try:
+            self._synchronize_cache(processed_dto, config, **kwargs)
+        except Exception as e:
+            # v1.20.2 (E2A-038): recorded, not raised. The command is saved and the cache only advises;
+            # raising would release the key and run the command again. The old entry lives until its TTL
+            self._log(message_log, correlation_id, 'ERROR', 'cache_sync_failed', error=str(e),
+                      error_type=type(e).__name__)
 
         latency = time.time() - start
         max_latency = resolve_config('max_latency', config, kwargs, scope='CQRS')
@@ -975,7 +1003,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
 
         # Commands claim their idempotency key atomically; reads need no claim.
         store = config.get('idempotency_store')
-        owned, dehydrated, last_error, conflicted = False, False, None, False
+        owned, dehydrated, last_error, conflicted, interrupted = False, False, None, False, False
         if not is_read and isinstance(store, BaseIdempotencyStore):
             claim = store.claim(
                 idempotency_key, config, tenant_id=tenant_id, owner=correlation_id,
@@ -1015,7 +1043,15 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         except Exception as e:
             last_error = e
             failed_keys.append(idempotency_key)
+            if getattr(e, 'physical_outcome', None) is not None:      # v1.20.2: failed after the save
+                state['outcome'] = PhysicalOutcome(e.physical_outcome).value
             self._handle_error(e, state, config, **common)
+        except BaseException:
+            # v1.20.2 (E2A-037), as in BaseWorkflow since v1.8.0: cancelled or exiting. Whether the
+            # command was saved is unknown, so the claim stays IN_PROGRESS until its lease ends, then
+            # answers RECOVERY_REQUIRED
+            interrupted = True
+            raise
         finally:
             obs_engine = config.get('observability_engine')
             if obs_engine and isinstance(obs_engine, BaseObservability):
@@ -1023,7 +1059,7 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             else:
                 for entry in message_log:
                     logging.info(entry)  # fallback
-            if owned:
+            if owned and not interrupted:
                 committed = (state.get('outcome') == PhysicalOutcome.COMMITTED
                              and (state is not request or requested_outcome != PhysicalOutcome.COMMITTED))
                 self.__settle_claim(store, idempotency_key, tenant_id, correlation_id, state,
@@ -1129,9 +1165,22 @@ class BaseCommandService(ABC, _PropagationMixin):
         processed_dto = self._execute_business_logic(validated_input, config, **kwargs)
         # Conditional commit BEFORE the outbox write: the store's atomic
         # compare-and-set is the authority; a loser raises ConcurrencyConflict.
-        self._commit_versioned(processed_dto, config, **kwargs)
-        self._execute_outbox_commit(processed_dto, config, **kwargs)
-        self._synchronize_cache(processed_dto, config, **kwargs)
+        saved = self._commit_versioned(processed_dto, config, **kwargs)
+        try:
+            self._execute_outbox_commit(processed_dto, config, **kwargs)
+        except Exception as e:
+            if saved is not None:
+                # v1.20.2 (E2A-038): the change is saved, its event may be missing: neither done nor
+                # safe to repeat, so the key waits for reconciliation
+                e.physical_outcome = PhysicalOutcome.UNKNOWN
+            raise
+        try:
+            self._synchronize_cache(processed_dto, config, **kwargs)
+        except Exception as e:
+            # v1.20.2 (E2A-038): recorded, not raised. The command is saved and the cache only advises;
+            # raising would release the key and run the command again. The old entry lives until its TTL
+            self._log(message_log, correlation_id, 'ERROR', 'cache_sync_failed', error=str(e),
+                      error_type=type(e).__name__)
 
         latency = time.time() - start
         max_latency = resolve_config('max_latency', config, kwargs, scope='CQRS')

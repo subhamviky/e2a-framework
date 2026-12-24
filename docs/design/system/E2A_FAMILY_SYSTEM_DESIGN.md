@@ -1,5 +1,9 @@
 # E2A Framework Family System Design
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Where E2A fits](https://subhamviky.github.io/e2a-docs/why/) · [Family guide (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Family_Guide.pdf)
+<!-- /e2a-docs-link -->
+
 ### How E2A, P0, G2C, A2C and AI-DLC compose into one governed build
 
 *The per-framework design documents describe each framework from the inside. This document describes the family from the outside — what each framework is for, who may call whom, what crosses each boundary, how identity, idempotency, deadlines and failure behave across those boundaries, and which defects exist only between frameworks. It is the document to read before changing any interface between two frameworks.*
