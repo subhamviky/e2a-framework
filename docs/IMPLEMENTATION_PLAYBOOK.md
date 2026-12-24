@@ -173,7 +173,7 @@ Method Contract Table
 | PROTECTED  | _replayable_result(state, config, **kwargs) -> dict | — | What a duplicate caller receives on REPLAY. Taken after egress redaction so a stored result never re-exposes redacted fields. |
 | PROTECTED  | _physical_outcome(state, config, **kwargs) -> Optional[PhysicalOutcome] | — | Typed commit evidence (COMMITTED / NOT_COMMITTED / UNKNOWN) read from state['outcome'], or None when the request had no material effect. UNKNOWN parks the claim for reconciliation instead of marking it failed or done. |
 | PRIVATE    | __resolve_deadline(config, kwargs) -> Optional[Deadline] | request_deadline_seconds | Base-owned. Inbound deadline wins; otherwise request_deadline_seconds; 0 means none. |
-| PRIVATE    | __short_circuit(state, claim, message_log, correlation_id, config) / __settle_claim(store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config, committed) | idempotency_lease_seconds | Base-owned. Return the typed duplicate outcome without executing, and settle the claim exactly once in finally. A committed effect completes the claim even when something else in the run failed. A dehydrated (paused) request is settled as retryable so it is claimable again on resume. |
+| PRIVATE    | __short_circuit(state, claim, message_log, correlation_id, config) / __settle_claim(store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config, committed, held) | idempotency_lease_seconds | Base-owned. Return the typed duplicate outcome without executing, and settle the claim exactly once in finally. A committed effect completes the claim even when something else in the run failed. A paused (dehydrated) request frees its key, unless an earlier step already had an effect or its outcome is unclear: then the key is held, a repeat gets RECOVERY_REQUIRED, and only resume() continues it (v1.20.1). |
 | PRIVATE    | (retired — see BaseObservability.record_telemetry(), Section 2.10)     | —                                              | The private __flush_logs() helper from the prior revision is retired. BaseWorkflow.execute()'s finally block now reads config['observability_engine'] directly: if a BaseObservability instance is configured it calls record_telemetry(message_log, correlation_id, config, tenant_id=tenant_id); otherwise it falls back to logging each message_log entry individually.                                                                                                                                                                                                                                                 |
 | PRIVATE    | _send_to_dlq(failed_keys, config)                                     | dlq_queue_url                                  | Base-owned. Dispatches failed_keys to SQS/Pub-Sub/Service Bus at end of request.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -717,7 +717,7 @@ finally: complete(result) | fail(retryable) | fail(retryable=False, outcome=UNKN
          # owner-checked: a stale owner whose claim was taken over gets False
 ```
 
-Rules. Keys are scoped by tenant_id. The fingerprint is a hash of the request's business content, so the same key with a different payload is a CONFLICT, never a replay. The claim's expiry is an explicit field; a store's TTL deletion is garbage collection only and must not decide correctness, because TTL deletion can lag. A dehydrated (paused) request settles as retryable, so it is claimable again on resume. Read-only and purely generative intents return False from _requires_idempotency_claim() and are neither claimed nor replayed. The claim is stored after egress redaction. Compatibility is described in Section 2.16.1.
+Rules. Keys are scoped by tenant_id. The fingerprint is a hash of the request's business content, so the same key with a different payload is a CONFLICT, never a replay. The claim's expiry is an explicit field; a store's TTL deletion is garbage collection only and must not decide correctness, because TTL deletion can lag. A paused (dehydrated) request frees its key, unless an earlier step already had an effect or its outcome is unclear: then the key is held, a repeat gets RECOVERY_REQUIRED, and only resume() continues it (v1.20.1). Read-only and purely generative intents return False from _requires_idempotency_claim() and are neither claimed nor replayed. The claim is stored after egress redaction. Compatibility is described in Section 2.16.1.
 
 ### 2.19.6 Optimistic Concurrency and Fencing
 
@@ -3035,7 +3035,10 @@ class BaseWorkflow(ABC, _PropagationMixin):
     def __settle_claim(self, store, key, tenant_id, owner, state, failed_keys, dehydrated, error, config):
         kw = dict(config=config, tenant_id=tenant_id, owner=owner)
         outcome = self._physical_outcome(state, config)
-        if dehydrated:
+        if held:
+            # paused after an effect: a repeat gets RECOVERY_REQUIRED, only resume() goes on
+            store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)
+        elif dehydrated:
             store.fail(key, retryable=True, **kw)            # paused, not failed: claimable again on resume
         elif outcome == PhysicalOutcome.UNKNOWN:
             store.fail(key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)   # parked for reconciliation
