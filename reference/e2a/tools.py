@@ -22,12 +22,17 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 from .core import Deadline, PhysicalOutcome
 from .config import resolve_config
 from .resilience import ResiliencePolicy, run_sync
+from .schema_check import schema_errors
 from ._propagation import _PropagationMixin
  
 # ==================================================
 # BaseToolService  (client — REST or MCP transport)
 # ==================================================
  
+class TransportMissing(ValueError, NotImplementedError):
+    """The tool has no _send_request(): nothing was sent, and nothing can be (v1.22.0, E2A-010)."""
+
+
 class BaseToolService(ABC, _PropagationMixin):
     # v1.2: True for a tool with a material effect (reachable only through io_modify,
     # always with an idempotency key); False for a read (io_read, retried freely).
@@ -43,6 +48,8 @@ class BaseToolService(ABC, _PropagationMixin):
         _resolve_tool_call()) check physical_success before proceeding,
         regardless of what the agent's response text claims."""
         config = config or {}
+        if type(self)._send_request is BaseToolService._send_request and '_send_request' not in vars(self):
+            raise TransportMissing(f'{type(self).__name__} has no transport: implement _send_request()')
         ctx = kwargs.get('ctx')                   # v1.2: the request context, when called through io_read/io_modify
         if ctx is not None:
             if tenant_id and tenant_id != ctx.tenant_id:
@@ -134,8 +141,9 @@ class BaseToolService(ABC, _PropagationMixin):
     async def _send_request(self, endpoint, body, token=None, timeout=None, config=None, **kwargs):
         """Protected transport hook (aiohttp/httpx call in a real subclass).
         Return {'status', 'physical_success': bool, ...}; raise on
-        transport failure. Default is the reference stub."""
-        return {'status': 'ok', 'endpoint': endpoint, 'physical_success': True}
+        transport failure. There is no default since v1.22.0: the old one sent nothing and
+        reported a committed effect. For tests: e2a_simulated_llm.SimulatedTransport."""
+        raise TransportMissing(f'{type(self).__name__} has no transport: implement _send_request()')
 
 class RestToolService(BaseToolService):
     """Classic REST/HTTP tool."""
@@ -173,7 +181,8 @@ class MCPToolService(BaseToolService):
 
     def _get_endpoint(self, config=None, tenant_id=None, **kwargs):
         config = config or {}
-        return kwargs.get('mcp_server_url') or self.server_url or resolve_config('mcp_server_url', config, kwargs)
+        # v1.22.0 (E2A-039): an instance that is fixed to its server is not redirected by a call
+        return self.server_url or kwargs.get('mcp_server_url') or resolve_config('mcp_server_url', config, kwargs)
  
     def _build_payload(self, payload, config=None, **kwargs):
         tool_name = kwargs.get('mcp_tool_name', payload.get('_tool_name'))
@@ -250,13 +259,22 @@ class BaseMCPServer(ABC, _PropagationMixin):
         raise ValueError(f"export_tool_manifest: fmt must be 'mcp' or 'declarations', not {fmt!r}")
 
     def _list_tools(self, config: Dict[str, Any] = None, **kwargs) -> List[dict]:
-        """Default: derive tools/list output from registered_tools.
-        Override only to filter/augment (e.g. per-tenant visibility)."""
+        """Default: derive tools/list output from registered_tools, without the material tools
+        that this server refuses. Override only to filter/augment (e.g. per-tenant visibility)."""
+        offers_material = type(self)._authorize_material is not BaseMCPServer._authorize_material
         return [
             {'name': name, 'description': entry['description'],
              'inputSchema': entry['input_schema']}
             for name, entry in self.registered_tools.items()
+            if offers_material or not getattr(entry['handler'], 'material', False)
         ]
+
+    def _authorize_material(self, tool_name: str, arguments: dict, config: Dict[str, Any] = None,
+                            tenant_id: str = None, **kwargs) -> bool:
+        """Hook (v1.22.0, E2A-066): may this caller run this tool with a material effect? Default:
+        no, and tools/list does not show it. An override checks the caller's identity and, where the
+        policy needs one, the approval. The call also needs a tenant and an idempotency_key."""
+        return False
  
     async def _call_tool(self, tool_name: str, arguments: dict,
                           config: Dict[str, Any] = None, tenant_id: str = None,
@@ -267,8 +285,24 @@ class BaseMCPServer(ABC, _PropagationMixin):
         if not entry:
             return {'content': [{'type': 'text',
                     'text': f'Unknown tool: {tool_name}'}], 'isError': True}
-        result = await entry['handler'].execute(
-            arguments, config, tenant_id=tenant_id, **kwargs)
+        def refused(reason):
+            return {'content': [{'type': 'text', 'text': reason}], 'isError': True}
+
+        # v1.22.0 (E2A-067): the declared schema is checked here, before anything runs
+        problems = schema_errors(entry['input_schema'] or {}, arguments)
+        if problems:
+            return refused('Invalid arguments: ' + '; '.join(problems[:5]))
+        if getattr(entry['handler'], 'material', False):
+            if self._authorize_material(tool_name, arguments, config, tenant_id=tenant_id, **kwargs) is not True:
+                return refused(f'{tool_name} changes data; this server does not allow it for this caller')
+            if not tenant_id or not kwargs.get('idempotency_key'):
+                return refused(f'{tool_name} changes data; it needs a tenant and an idempotency_key')
+        try:
+            result = await entry['handler'].execute(
+                arguments, config, tenant_id=tenant_id, **kwargs)
+        except (ValueError, TypeError, PermissionError) as error:
+            logging.warning('%s refused %s: %s', self.server_name, tool_name, error)
+            return refused(f'{tool_name} refused the call')          # the reason is in the server's log
         return {'content': [{'type': 'text', 'text': str(result)}],
                 'isError': False}
  

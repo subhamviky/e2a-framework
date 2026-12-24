@@ -72,10 +72,61 @@ class CosmosOutboxStore(BaseOutboxStore):
                                            enable_cross_partition_query=True)
         return [{'id': it['id'], **json.loads(it['record'])} for it in items]
 
-    def _find(self, record_id: str) -> Optional[Dict[str, Any]]:
+    # v1.14.0 (E2A-051): records that cannot be published. A parked record stays in its partition; only its
+    # e2a_outbox name changes, so pending() no longer finds it
+    @property
+    def _parked_name(self) -> str:
+        return f'{self.name}#PARKED'
+
+    def _change(self, record_id: str, name: str, change: Callable[[Dict[str, Any]], Any]) -> Any:
+        while True:
+            item = self._find(record_id, name)
+            if item is None:
+                return None
+            result = change(item)
+            try:
+                self.container.replace_item(item['id'], {k: v for k, v in item.items() if not k.startswith('_')},
+                                            etag=item['_etag'], match_condition=MatchConditions.IfNotModified)
+                return result
+            except cx.CosmosResourceNotFoundError:
+                return None
+            except cx.CosmosAccessConditionFailedError:
+                continue                                     # changed meanwhile: read again
+
+    def _record_failure(self, record_id, error, config=None):
+        def count(item):
+            seen = {'attempts': int(item.get('attempts') or 0) + 1,
+                    'first_failed_at': float(item.get('first_failed_at') or self.clock())}
+            item.update(seen, last_error=str(error)[:500])
+            return seen
+        return self._change(record_id, self.name, count)
+
+    def _park(self, record_id, config=None):
+        def aside(item):
+            item['e2a_outbox'] = self._parked_name
+            return True
+        return bool(self._change(record_id, self.name, aside))
+
+    def _unpark(self, record_id, config=None):
+        def back(item):
+            item['e2a_outbox'] = self.name
+            for field in ('attempts', 'first_failed_at', 'last_error'):
+                item.pop(field, None)
+            return True
+        return bool(self._change(record_id, self._parked_name, back))
+
+    def _parked(self, limit=100, config=None):
+        items = self.container.query_items(
+            'SELECT TOP @n * FROM c WHERE c.e2a_outbox = @name ORDER BY c.created_at ASC',
+            parameters=[{'name': '@n', 'value': max(1, int(limit))}, {'name': '@name', 'value': self._parked_name}],
+            enable_cross_partition_query=True)
+        return [{'id': it['id'], **json.loads(it['record']), 'attempts': int(it.get('attempts') or 0),
+                 'last_error': it.get('last_error')} for it in items]
+
+    def _find(self, record_id: str, name: Optional[str] = None) -> Optional[Dict[str, Any]]:
         items = list(self.container.query_items(
             'SELECT * FROM c WHERE c.e2a_outbox = @name AND c.id = @id',
-            parameters=[{'name': '@name', 'value': self.name}, {'name': '@id', 'value': record_id}],
+            parameters=[{'name': '@name', 'value': name or self.name}, {'name': '@id', 'value': record_id}],
             enable_cross_partition_query=True))
         return items[0] if items else None
 

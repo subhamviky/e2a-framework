@@ -28,6 +28,7 @@ from .._lazy import Lazy
 
 
 _CONTENTION_ROUNDS = 32
+_FAILURE_FIELDS = ('attempts', 'first_failed_at', 'last_error')
 
 
 class FirestoreOutboxStore(BaseOutboxStore):
@@ -37,6 +38,7 @@ class FirestoreOutboxStore(BaseOutboxStore):
                  clock: Callable[[], float] = time.time) -> None:
         self.client, self.name, self.clock = client, name, clock
         self.records, self.fences = f'{collection}-outbox-{name}', f'{collection}-outbox-fence'
+        self.parked_records = f'{collection}-outbox-parked-{name}'
 
     @classmethod
     def from_config(cls, config: Dict[str, Any], **kwargs) -> 'FirestoreOutboxStore':
@@ -68,6 +70,57 @@ class FirestoreOutboxStore(BaseOutboxStore):
         out: List[Dict[str, Any]] = []
         for snap in query.stream():
             out.append({'id': snap.id, **json.loads(snap.get('record'))})
+        return out
+
+    # v1.14.0 (E2A-051): records that cannot be published
+    def _put_aside(self, record_id, source, target, reset=False) -> bool:
+        ref = self.client.collection(source).document(record_id)
+        for _ in range(_CONTENTION_ROUNDS):
+            found = ref.get()
+            if not found.exists:
+                return False
+            doc = {k: v for k, v in found.to_dict().items() if not (reset and k in _FAILURE_FIELDS)}
+            batch = self.client.batch()
+            batch.delete(ref, option=self.client.write_option(last_update_time=found.update_time))
+            batch.set(self.client.collection(target).document(record_id), doc)
+            try:
+                batch.commit()
+                return True
+            except (gx.NotFound, gx.FailedPrecondition, gx.Aborted):
+                time.sleep(0.01 * (1 + random.random()))      # published or counted meanwhile: read again
+        raise RuntimeError(f'outbox record {record_id!r} kept changing')
+
+    def _record_failure(self, record_id, error, config=None):
+        ref = self.client.collection(self.records).document(record_id)
+        for _ in range(_CONTENTION_ROUNDS):
+            found = ref.get()
+            if not found.exists:
+                return None
+            doc = found.to_dict()
+            seen = {'attempts': int(doc.get('attempts') or 0) + 1,
+                    'first_failed_at': float(doc.get('first_failed_at') or self.clock())}
+            try:
+                ref.update({**seen, 'last_error': str(error)[:500]},
+                           option=self.client.write_option(last_update_time=found.update_time))
+                return seen
+            except gx.NotFound:
+                return None
+            except (gx.FailedPrecondition, gx.Aborted):
+                time.sleep(0.01 * (1 + random.random()))
+        raise RuntimeError(f'outbox record {record_id!r} kept changing')
+
+    def _park(self, record_id, config=None):
+        return self._put_aside(record_id, self.records, self.parked_records)
+
+    def _unpark(self, record_id, config=None):
+        return self._put_aside(record_id, self.parked_records, self.records, reset=True)
+
+    def _parked(self, limit=100, config=None):
+        out = []
+        for snap in self.client.collection(self.parked_records).order_by('created_at').limit(max(1, int(limit))).stream():
+            doc = snap.to_dict()
+            out.append({'id': snap.id, **json.loads(doc['record']), 'attempts': int(doc.get('attempts') or 0),
+                        'last_error': doc.get('last_error')})
         return out
 
     def mark_published(self, record_id, config=None, **kwargs):

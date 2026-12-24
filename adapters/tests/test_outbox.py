@@ -10,7 +10,7 @@ import pytest
 from moto import mock_aws
 
 from e2a import BrokerOutboxSweeper, InMemoryBroker
-from e2a.port_contract import check_outbox_store
+from e2a.port_contract import check_outbox_parking, check_outbox_store
 
 SUITE = 11
 KEY = 'C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw=='  # emulator's public key
@@ -30,6 +30,7 @@ def test_dynamodb_outbox_meets_the_contract_and_commits_with_the_business_change
         _table(client, 'state')
         # moto is not atomic under threads: the race runs on DynamoDB Local below
         assert len(check_outbox_store(lambda: DynamoDBOutboxStore(client, 'state', uuid.uuid4().hex[:8]), race=1)) == SUITE - 1
+        assert len(check_outbox_parking(lambda: DynamoDBOutboxStore(client, 'state', uuid.uuid4().hex[:8]))) == 7
         outbox = DynamoDBOutboxStore(client, 'state', 'orders')
         order = {'Put': {'TableName': 'state', 'Item': {'pk': {'S': 'ORDER#1'}, 'sk': {'S': 'order'}},
                          'ConditionExpression': 'attribute_not_exists(pk)'}}
@@ -52,6 +53,7 @@ def test_dynamodb_outbox_race_on_dynamodb_local(monkeypatch):
     _table(client, name)
     try:
         assert len(check_outbox_store(lambda: DynamoDBOutboxStore(client, name, uuid.uuid4().hex[:8]))) == SUITE
+        assert len(check_outbox_parking(lambda: DynamoDBOutboxStore(client, name, uuid.uuid4().hex[:8]))) == 7
     finally:
         client.delete_table(TableName=name)
 
@@ -63,6 +65,7 @@ def test_firestore_outbox_meets_the_contract_and_commits_with_the_business_chang
     from e2a_adapters.gcp import FirestoreOutboxStore
     client = firestore.Client(project='demo-e2a-adapters')
     assert len(check_outbox_store(lambda: FirestoreOutboxStore(client, 'e2a', uuid.uuid4().hex[:8]))) == SUITE
+    assert len(check_outbox_parking(lambda: FirestoreOutboxStore(client, 'e2a', uuid.uuid4().hex[:8]))) == 7
     outbox = FirestoreOutboxStore(client, 'e2a', f'tx-{uuid.uuid4().hex[:6]}')
 
     @firestore.transactional
@@ -88,6 +91,7 @@ def test_cosmos_outbox_meets_the_contract_and_commits_with_the_business_change(d
     c = db.create_container(f'outbox-{uuid.uuid4().hex[:8]}', PartitionKey('/pk'), default_ttl=-1)
     try:
         assert len(check_outbox_store(lambda: CosmosOutboxStore(c, uuid.uuid4().hex[:8]))) == SUITE
+        assert len(check_outbox_parking(lambda: CosmosOutboxStore(c, uuid.uuid4().hex[:8]))) == 7
         outbox = CosmosOutboxStore(c, 'orders')
         record = {'destination': 'orders', 'body': {'o': 1}, 'tenant_id': 'acme', 'idempotency_key': 'k1'}
         order = ('create', ({'id': 'order-1', 'pk': 'tenant-acme'},))

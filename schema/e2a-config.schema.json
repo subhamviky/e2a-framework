@@ -343,6 +343,24 @@
       "registered_by": "e2a"
     },
     {
+      "key": "outbox_max_attempts",
+      "type": "integer",
+      "group": "Messaging",
+      "env": "E2A_OUTBOX_MAX_ATTEMPTS",
+      "default": 10,
+      "used_by": "v1.22.0: BrokerOutboxSweeper parks a record that failed this often, so later records go on (0 = never)",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "outbox_park_after_seconds",
+      "type": "number",
+      "group": "Messaging",
+      "env": "E2A_OUTBOX_PARK_AFTER_SECONDS",
+      "default": 3600.0,
+      "used_by": "v1.22.0: a record whose broker call fails is parked only after this time, so a short outage parks nothing",
+      "registered_by": "e2a"
+    },
+    {
       "key": "consumer_resume_expired",
       "type": "boolean",
       "group": "Messaging",
@@ -1641,6 +1659,8 @@
               "consumer_batch_size",
               "consumer_wait_seconds",
               "consumer_max_deliveries",
+              "outbox_max_attempts",
+              "outbox_park_after_seconds",
               "consumer_resume_expired",
               "consumer_retry_delay_seconds",
               "identity_claim_map",

@@ -7,7 +7,8 @@ managed identity, a service account), so no secret is in configuration:
     secret_headers = [{"target": "https://api.partner.example", "secret": "partner-api-token",
                        "header": "Authorization", "prefix": "Bearer "}]
 
-The longest matching `target` prefix wins; `json_key` reads one field of a JSON secret. A value
+The most specific matching `target` wins: the same scheme, host and port, and its path up to a '/'
+(v1.14.0); `json_key` reads one field of a JSON secret. A value
 is cached for `secret_cache_seconds`, so a rotated secret is picked up without a restart.
 """
 import json
@@ -19,6 +20,7 @@ from typing import Any, Dict, Optional
 from e2a import BaseCredentialProvider, resolve_config
 
 from . import config_keys  # noqa: F401
+from .targets import best_target
 
 
 class SecretHeaderProvider(BaseCredentialProvider):
@@ -61,8 +63,8 @@ class SecretHeaderProvider(BaseCredentialProvider):
 
     def headers(self, target, scope=None, config=None, **kwargs):
         specs = resolve_config('secret_headers', {**self.config, **(config or {})}) or []
-        match = max((s for s in specs if str(target).startswith(str(s.get('target', '')))),
-                    key=lambda s: len(str(s.get('target', ''))), default=None)
+        wanted = best_target([str(s.get('target') or '') for s in specs], str(target))
+        match = next((s for s in specs if s.get('target') == wanted), None) if wanted else None
         if match is None:
             return {}
         value = self.secret(match['secret'])

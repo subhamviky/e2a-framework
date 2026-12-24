@@ -28,7 +28,7 @@ from typing import Callable, List
 from .core import ClaimStatus, PhysicalOutcome
 
 __all__ = ['FakeClock', 'check_idempotency_store', 'check_transactional_store', 'check_lease',
-           'check_checkpoint_store', 'check_llm_service', 'check_message_broker', 'check_outbox_store',
+           'check_checkpoint_store', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
            'check_transactional_outbox', 'check_conversation_store', 'check_all']
 
 VALUE = {'amount': '100.25', 'count': 3, 'ratio': 0.5, 'ok': True, 'none': None,
@@ -586,6 +586,51 @@ def check_outbox_store(make: Callable[[], object], race: int = 8) -> List[str]:
         rid = outbox.add({'destination': 'd', 'body': {}, 'tenant_id': 't1', 'idempotency_key': 'race'})
         wins = _race(race, lambda i: outbox.mark_published(rid))
         r.check(f'{race} sweepers marking one record: exactly one wins', wins.count(True) == 1, str(wins))
+    return r.passed
+
+
+def check_outbox_parking(make: Callable[[], object], destination_fails: str = 'gone') -> List[str]:
+    """v1.22.0 (E2A-051): records that cannot be published step aside, and the ones behind them go on.
+    ``make()`` returns a FRESH, EMPTY outbox that counts failures and parks."""
+    from .messaging import BrokerOutboxSweeper, InMemoryBroker
+    r = _Run('outbox parking')
+
+    broker = InMemoryBroker()
+    send = broker.publish
+
+    def publish(destination, body, attributes=None, config=None):
+        if destination == destination_fails:
+            raise RuntimeError('no such queue')
+        return send(destination, body, attributes, config)
+    broker.publish = publish
+
+    def record(n, destination='orders', **fields):
+        return {'destination': destination, 'body': {'n': n}, 'tenant_id': 't1', 'idempotency_key': f'k{n}', **fields}
+
+    outbox = make()
+    bad = [outbox.add(record(n, idempotency_key=None)) for n in range(3)]
+    lost = outbox.add(record(3, destination_fails))
+    outbox.add(record(4))
+    config = {'consumer_batch_size': 4, 'outbox_max_attempts': 2, 'outbox_park_after_seconds': 0}
+    sweeper = BrokerOutboxSweeper(outbox, broker)
+    first = sweeper.sweep(config)
+    r.check('a sweep names every record that failed, and raises for none', first['status'] == 'FAILED'
+            and first['failed_keys'] == [*bad, lost] and len(first['errors']) == 4 and first['parked'] == [], str(first))
+    second = sweeper.sweep(config)
+    r.check('at the limit they are parked', second['parked'] == [*bad, lost], str(second))
+    third = sweeper.sweep(config)
+    r.check('the record behind them is published', third['published'] == 1 and outbox.pending(10) == [], str(third))
+    aside = {x['id']: x for x in outbox.parked(10)}
+    r.check('a parked record keeps its content, its count and its error', aside.keys() == {*bad, lost}
+            and aside[lost]['body'] == {'n': 3} and aside[lost]['attempts'] == 2 and 'no such queue' in aside[lost]['last_error'],
+            str(aside))
+    r.check('unpark puts it back, with a fresh count', outbox.unpark(lost) is True
+            and [x['id'] for x in outbox.pending(10)] == [lost]
+            and (outbox.record_failure(lost, 'x') or {}).get('attempts') == 1)
+    r.check('an unknown record is neither counted, parked nor unparked', outbox.record_failure('no-such', 'x') is None
+            and outbox.park('no-such') is False and outbox.unpark('no-such') is False)
+    outbox.mark_published(lost)
+    r.check('a published record cannot be parked', outbox.park(lost) is False and outbox.pending(10) == [])
     return r.passed
 
 

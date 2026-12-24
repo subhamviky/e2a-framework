@@ -97,6 +97,8 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
             if tenant_id and tenant_id != ctx.tenant_id:
                 raise ValueError('retrieve(): tenant_id differs from ctx.tenant_id')
             tenant_id = ctx.tenant_id
+        if not tenant_id:                        # v1.22.0 (E2A-011): never search every tenant's passages
+            raise ValueError('retrieve(): a tenant_id is required (pass ctx, or tenant_id)')
         vector = self._embed_query(query, config, **kwargs)
         # hybrid: the index gets BOTH the raw text (keyword/BM25 leg)
         # and the vector (semantic leg) and fuses them itself.
