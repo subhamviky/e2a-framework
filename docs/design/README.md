@@ -1,5 +1,9 @@
 # Design documents
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Where E2A fits](https://subhamviky.github.io/e2a-docs/why/) · [Family guide (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Family_Guide.pdf)
+<!-- /e2a-docs-link -->
+
 Detailed HLD and LLD documents for the E2A profiles and the family as a whole. Each folder holds the document as Markdown, its diagrams (PNG images plus PlantUML and Graphviz sources) and a PDF copy.
 
 | Folder | Document | Read it for |

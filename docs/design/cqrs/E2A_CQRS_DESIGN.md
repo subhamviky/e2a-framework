@@ -1,5 +1,9 @@
 # E2A Deterministic CQRS Profile
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [CQRS and adaptive agents manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_CQRS_and_Adaptive_Agents_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ### High-Level and Low-Level Design
 
 *This document describes the E2A Deterministic CQRS Profile from problem statement to method-level contract. It is written so that a reader can build a complete mental model of the profile — why it exists, which use cases it serves, how it is deployed, how every class collaborates, and what each method guarantees — without opening the Python source. The source files remain the reference for line-level implementation detail.*

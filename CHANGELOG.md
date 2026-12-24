@@ -2,6 +2,17 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.20.2 • Nothing lost or repeated after the save
+
+- **A saved write is no longer reported as a conflict (E2A-036, #115), in `e2a-adapters` 1.13.1.** When the answer of DynamoDB or Firestore was lost, the cloud SDK sent the same write again, and the second attempt failed its condition because the first one had worked. The store then said `CONFLICT`, and a caller that loaded the data and decided again applied a debit twice. In the same way an approval could be recorded but refused, and a claim or a lease was denied to its own owner. Every write now stores an id that is new for each call, so the store recognises its own write. This costs one extra field, and one extra read only after a failed condition. Existing data needs no change. If another writer has already replaced the row when the store looks, the answer is still `CONFLICT`. `adapters/tests/test_lost_response.py` covers rows, claims, decisions and leases.
+- **A CQRS command that was stopped is not recorded as done (E2A-037, #116).** After a cancellation, `SystemExit` or `KeyboardInterrupt`, the key was completed and the next request got `REPLAYED` for work that never happened. The claim now stays in progress until its lease ends and then answers `RECOVERY_REQUIRED`, as `BaseWorkflow` does since v1.8.0.
+- **A failure after the save does not run a CQRS command again (E2A-038, #117). Behaviour change.**
+  - An error in `_synchronize_cache` is recorded as `cache_sync_failed` (level ERROR, so it counts in `error_count`) and the command returns its result. Set an alert on it: the old cache entry lives until its time limit.
+  - An error in `_execute_outbox_commit` after a versioned save sets the outcome `UNKNOWN`. A repeat gets `RECOVERY_REQUIRED` and the key goes to the dead letters, because the event may be missing. To avoid this case, save both in one write with `put_if_version(..., outbox=[...])`.
+  - `tests/test_cqrs_after_the_save.py` covers all three.
+
+- **Documentation website:** the README, the playbooks and the design documents (Markdown and PDF) link to <https://subhamviky.github.io/e2a-docs/>.
+
 ## v1.20.1 • One effect per request, also when a step fails or a workflow waits
 
 Two paths could release a request's key although its posting had gone through. Both are closed, and the tests in `tests/test_step_failure.py` failed before the change.

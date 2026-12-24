@@ -107,15 +107,28 @@ class _DynamoDB:
         return self.client.get_item(TableName=self.table_name, Key=key, ConsistentRead=True).get('Item')
 
     def _update(self, key, update: str, condition: str, names: Dict, values: Dict, **extra) -> Optional[Dict]:
-        """One conditional update. Returns the response, or None when the condition was lost."""
+        """One conditional update. Returns the response, or None when the condition was lost.
+
+        v1.13.1 (E2A-036): every SET also stores a write id that is new for each call. boto3 sends a
+        write again when its response was lost; the second attempt then fails its condition because the
+        first one was applied. The item carries this call's id in that case, so it is not a lost race."""
+        write_id = None
+        if update.startswith('SET '):
+            write_id = uuid.uuid4().hex
+            update, values = f'SET write_id = :wid, {update[4:]}', {**values, ':wid': _s(write_id)}
         try:
             return self.client.update_item(TableName=self.table_name, Key=key, UpdateExpression=update,
                                            ConditionExpression=condition, ExpressionAttributeNames=names,
                                            ExpressionAttributeValues=values, **extra)
         except ClientError as e:
-            if is_condition_failure(e):
-                return None
-            raise
+            if not is_condition_failure(e):
+                raise
+            return self._own_write(key, write_id)
+
+    def _own_write(self, key, write_id) -> Optional[Dict]:
+        """After a lost condition: the item as a response if this very write produced it, else None."""
+        item = self._read(key) if write_id else None
+        return {'Attributes': item} if item and _str(item, 'write_id') == write_id else None
 
 
 # ------------------------------------------------------------ idempotency
@@ -290,6 +303,8 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
         """The row's conditional update and the records' Puts in one transaction. False when
         the row's condition was lost; a transaction conflict (another transaction on the row)
         is retried, since the condition may still hold."""
+        write_id = uuid.uuid4().hex           # as in _update(): recognise this call's own write
+        update, values = f'SET write_id = :wid, {update[4:]}', {**values, ':wid': _s(write_id)}
         row = {'Update': {'TableName': self.table_name, 'Key': key, 'UpdateExpression': update,
                           'ConditionExpression': condition, 'ExpressionAttributeNames': names,
                           'ExpressionAttributeValues': values}}
@@ -303,7 +318,7 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
                     raise
                 reasons = [r.get('Code') for r in e.response.get('CancellationReasons') or []]
                 if reasons and reasons[0] == 'ConditionalCheckFailed':
-                    return False
+                    return self._own_write(key, write_id) is not None
                 if 'TransactionConflict' in reasons and all(
                         r in (None, 'None', 'TransactionConflict') for r in reasons):
                     time.sleep(0.02 * (attempt + 1))

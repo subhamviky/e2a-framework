@@ -1,4 +1,9 @@
 # E2A / A2C / P0 / G2C — Framework-to-Cloud Landing Zone
+
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Where E2A fits](https://subhamviky.github.io/e2a-docs/why/) · [Family guide (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Family_Guide.pdf)
+<!-- /e2a-docs-link -->
+
 ### Translating Abstract Class Hierarchies into Cloud-Native Architecture Patterns
 
 *Subham Gupta · Staff Architect & AI Architect · June 2026*

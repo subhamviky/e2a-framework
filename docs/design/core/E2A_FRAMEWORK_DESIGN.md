@@ -1,5 +1,9 @@
 # E2A Framework — Agentic Core
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [E2A Core](https://subhamviky.github.io/e2a-docs/core/) · [API reference](https://subhamviky.github.io/e2a-docs/core/reference/) · [Core manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Core_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ### High-Level and Low-Level Design
 
 *This document describes the agentic core of the E2A framework from problem statement to method-level contract — the scaffold every E2A service, the CQRS profile and the AI-DLC profile build on. It is written so that a reader can form a complete mental model of the framework: what it is for, how it is deployed, how every class collaborates and what every method guarantees, without opening the Python source. The source files remain the reference for line-level implementation.*

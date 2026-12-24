@@ -1,5 +1,9 @@
 # E2A AI-DLC Landing Zone
 
+<!-- e2a-docs-link -->
+**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [Build manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Build_Manual.pdf)
+<!-- /e2a-docs-link -->
+
 ## Current implementation and release context
 
 The pipeline topology below is a reference design. A2C's optional session runs with a trusted repository scope and can use the released adaptive extra for authorized evidence gathering. Run scaffold, generation or implementation through the existing commands and governed workflow using the worker identity. Keep repository credentials and write grants outside model-visible context. Recover progress using workflow and verification records. A multi-instance host that needs to avoid concurrent inference requires shared admission before invoking the model. See the [AI-DLC playbook](AIDLC_IMPLEMENTATION_PLAYBOOK.md) and [cloud landing zone](CLOUD_LANDING_ZONE.md) for current consumption and deployment evidence.
