@@ -20,8 +20,13 @@ public abstract class BaseQueryService<P, R> {
         return loaded;
     }
 
+    /**
+     * The service, the tenant and the parameters. The length in front of the tenant keeps two tenants
+     * apart when a tenant or an id contains a colon (v1.23.0).
+     */
     protected String generateCacheKey(P params, String tenantId) {
-        return tenantId + ":" + params;
+        String tenant = String.valueOf(tenantId);
+        return getClass().getName() + ":" + tenant.length() + ":" + tenant + ":" + params;
     }
 
     /** No cache by default: reads always see the latest committed state. */
