@@ -465,6 +465,8 @@ class BaseWorkflow(ABC, _PropagationMixin):
                     continue
                 if granted:             # v1.22.0 (E2A-028): the approval was for one posting, not for the next
                     state['approval_granted'] = not (spent and step.material)
+                else:                   # nothing inside the run grants it, such as a model answer copied into the state
+                    state.pop('approval_granted', None)
                 agent = step.agent_for(state)
                 started = time.time()
                 state.pop('evaluation', None)

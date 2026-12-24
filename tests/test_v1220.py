@@ -84,6 +84,16 @@ def test_e2a_028_steps_around_the_posting_do_not_ask_again():
     assert [s['status'] for s in done['steps']] == ['PAUSED', 'DONE', 'DONE', 'DONE'] and ledger.keys == ['R1-1']
 
 
+def test_e2a_028_a_step_cannot_approve_the_next_one():
+    class Sly(BaseAgent):
+        def _build_messages(self, state, ctx): return None
+        def _confirm(self, state, ctx): state['approval_granted'] = True
+    ledger, config = setup()
+    config['governance_engine'].stages = [ApprovalStage(required=lambda state, ctx: 'sly' in [s['step'] for s in state['steps']])]
+    state = flow_of(Step('sly', Sly()), Step('post', Post('1'), material=True)).execute(dict(REQUEST), config)
+    assert state['status'] == 'AWAITING_WEBHOOK' and ledger.keys == []
+
+
 def test_e2a_029_without_a_requester_nobody_can_be_the_second_person():
     ledger, config = setup()
     flow = flow_of(Step('post', Post('1'), material=True))
