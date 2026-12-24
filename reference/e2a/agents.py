@@ -180,16 +180,8 @@ class BaseAgent(ABC, _PropagationMixin):
                     if type(self)._act is not BaseAgent._act:
                         state['outcome'] = PhysicalOutcome.NOT_COMMITTED.value
                 else:
-                    try:
-                        outcomes = call_hook(self._act, 'act', dict(state=state, ctx=ctx, io_modify=io_modify,
-                                                                    messages=messages, failed_keys=failed)) or []
-                    except DehydrationInterrupt as pause:
-                        # v1.20.1 (E2A-026): resume() runs a paused step again from its start, so a pause
-                        # after an effect would repeat it. The approval belongs before the call or in a later step
-                        if io_modify.recorded_outcome() in (None, PhysicalOutcome.NOT_COMMITTED):
-                            raise
-                        raise RuntimeError(f'{name} paused after a material call; ask for the approval before the '
-                                           f'call, or in a later step') from pause
+                    outcomes = call_hook(self._act, 'act', dict(state=state, ctx=ctx, io_modify=io_modify,
+                                                                messages=messages, failed_keys=failed)) or []
                 outcome = call_hook(self._confirm, 'confirm', dict(state=state, ctx=ctx, io_read=io_read,
                                                                    outcomes=list(outcomes), messages=messages))
                 if outcome is not None:
@@ -203,10 +195,6 @@ class BaseAgent(ABC, _PropagationMixin):
         except DehydrationInterrupt:
             raise  # re-raised unchanged; BaseWorkflow.execute() catches it
         except Exception as e:
-            # v1.20.1 (E2A-026): the step failed after its material calls: what they recorded still counts
-            recorded = io_modify.recorded_outcome()
-            if recorded is not None:
-                state['outcome'] = recorded.value
             if isinstance(e, GovernanceRefusal):        # v1.2: typed, so callers can tell a refusal from a bug
                 state['refusal'] = {'code': e.code, 'stage': e.stage, 'reason': e.reason, 'retryable': e.retryable}
                 messages.warn('governance_refusal', code=e.code, stage=e.stage)
