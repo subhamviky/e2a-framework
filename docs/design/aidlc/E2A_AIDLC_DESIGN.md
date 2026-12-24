@@ -150,7 +150,7 @@ No existing class closes the gap between G2C's output (classes and scaffold) and
 | ID | Invariant | Enforced by |
 |---|---|---|
 | INV-01 | At most one build runs per tenant-scoped `aidlc:<build_key>`; other frameworks claim under `g2c:`, `p0:` and `a2c:`, so keys never collide. | `BaseIdempotencyStore.claim()` |
-| INV-02 | A changed request under the same key is never treated as a replay. | `__fingerprint()` over `context` and `a2c_sdlc` |
+| INV-02 | A changed request under the same key is never treated as a replay. | `__fingerprint()` over `context`, `harness`, `prompt` and `a2c_sdlc` (v1.22.0) |
 | INV-03 | No tenant holds more than `tenant_build_max_inflight` build slots; no instance more than `build_max_inflight`. | `_BuildAdmission` |
 | INV-04 | Admission never waits beyond `min(permit_timeout, deadline)`. | `_BuildAdmission.acquire()` |
 | INV-05 | Overload and duplicate outcomes produce no compensation and no DLQ entry. | Dedicated branches before the generic `except` |
@@ -160,7 +160,7 @@ No existing class closes the gap between G2C's output (classes and scaffold) and
 | INV-09 | The claim is settled after compensation. | Order inside `finally` |
 | INV-10 | Phase B runs only when requested; when requested, a valid `dev_request` must exist or the build fails as `FAILED_A2C`. | Guard and validation before `SDLCWorkflow.execute()` |
 | INV-11 | A request that enables A2C without an inherited generator is rejected before the claim. | `__request_problem()` |
-| INV-12 | Compensation never deletes the output of a step whose claim settled as succeeded. | `compensate()` phase branches |
+| INV-12 | Compensation never deletes the output of a step whose claim settled as succeeded. | `compensate()` phase branches. Since v1.22.0 it runs only when this run started Phase A, and it deletes only what this run reports as its own failed work |
 
 ## 5. High-Level Design
 
@@ -655,7 +655,7 @@ Table 5 records every observation with its current status. Resolved items are ke
 | O-2 | Open | `build_key` and G2C's `generator_key` omit the tenant; artifact ownership records use G2C's key as the reference identity. | Claims are tenant-scoped, but two tenants building the same agent share one reference entry, so one tenant's compensation can release the other's. | Prefix references (and object-store paths) with `tenant_id`. |
 | O-3 | Open | `tenant_id` is optional; a missing tenant becomes `'-'`. | Builds without a tenant share one admission bucket. | Require `tenant_id` like the other profiles' entry points. |
 | O-4 | Resolved (v1.9.1) | The claim is settled `fail(retryable=True)` on failure, by design (its key is the project; see Section 10.3). | A deterministic failure is reported `retryable: false` in the result and the dead-letter entry, so a caller does not resend it; a corrected request still builds. | None. |
-| O-5 | Open | The governance gate runs before the claim. | Duplicates consume governance capacity checks and quota before being short-circuited. | Claim first, as `BaseWorkflow` and `BaseOrchestrator` do. |
+| O-5 | Open | The governance gate runs before the claim. | Duplicates consume governance capacity checks and quota before being short-circuited. A refusal there no longer starts a clean-up (v1.22.0). | Claim first, as `BaseWorkflow` and `BaseOrchestrator` do. |
 | O-6 | Resolved with a limit | `claim()` used the configured lease (300 s) against a < 10 min pipeline. | With a deadline, the lease is now `max(configured, deadline remaining + 60)`. Without a deadline, healthy long builds can still be taken for lost. | Always set a deadline, or raise the lease or renew it between phases. |
 | O-7 | Open | `__persist_state()` writes only `correlation_id`, `build_key`, `generator_key`, `phase`, `updated_at`; `tenant_id`, `artifact_pointers`, `created_at` are declared but never written. | Recovery tooling cannot locate artifacts from state alone. | Populate the declared fields. |
 | O-8 | Open | `observability_engine` and `governance_engine` are not type-checked, unlike in `BaseWorkflow`. | A misbound object fails at call time inside the build. | Use `isinstance` checks. |

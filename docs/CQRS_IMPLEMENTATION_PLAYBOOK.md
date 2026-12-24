@@ -197,6 +197,10 @@ class BaseGovernanceFramework(ABC):
 
 **CQRS-specific subclassing note:** `requires_manual_approval` / `pending_external_call` replace the agentic profile's `requires_human_approval` / `pending_mcp_tool_execution` trigger fields — the dehydration mechanism itself (halt, persist state, resume on webhook) is unchanged, since it is equally valid for a high-value Command awaiting manual sign-off as it was for an LLM step awaiting human approval. `_execute_semantic_firewall` and `_circuit_breaker` carry the real weight on this profile. The tenant-quota check and the latency SLO added to `mutate()`/`fetch()` (Sections 6, 7) now share one exception type, `NFRViolationError` — both are measured resource-consumption breaches, not payload-level governance failures, so they're kept out of the semantic-firewall/circuit-breaker vocabulary.
 
+**Approvals (v1.22.0).** The policy decides whether a command needs a person: override `_requires_approval(state, config)`, for example `amount > limit`. A request can ask for an approval with `requires_manual_approval`, but no field in it can skip one. With `config['checkpoint_store']` bound, the pause stores the command, and `BaseOrchestrator.resume(checkpoint_id, {'approved': True, 'decided_by': ...}, config, tenant_id=...)` runs it once, under its original key. The decider must be named and must not be the requester (`requested_by` or `user_id` in the command); override `_authorize_decision` for roles and limits.
+
+An engine of another class is refused with a `TypeError`: `governance_engine` must be the `BaseGovernanceFramework` of this profile, not the one of the agentic profile.
+
 ## 5. BaseOrchestrator — Corrected Scaffold
 
 Replaces `BaseWorkflow`. Same responsibilities — mint/resolve the propagation fields, run the Governance gate, hand off to Observability on exit — routed to a Command or Query service instead of a `BaseAgent`.

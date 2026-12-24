@@ -2,6 +2,55 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.22.0 • No silent approvals, redirects or losses
+
+Python only: `e2a-framework` 1.22.0 and `e2a-adapters` 1.14.0. e2a-java stays 1.21.0. **Most points change behaviour. Read "To upgrade" first.**
+
+**Approvals**
+
+- **One approval covers one posting (E2A-028).** After an approved material step, a later material step that needs an approval pauses again. Steps without an effect of their own, such as a notice, do not ask again. Mark each posting step with `material=True`.
+- **Four eyes need a known requester (E2A-029).** When a request names neither `requested_by` nor `user_id`, nobody can be shown to be a second person, so `resume()` refuses the decision.
+- **CQRS: no field in a command skips an approval (E2A-009).** The policy decides, in the new hook `_requires_approval`. A paused command is stored in `config['checkpoint_store']`, and the new `BaseOrchestrator.resume()` decides it once.
+- **CQRS: an engine of the wrong class is refused (E2A-057).** It was skipped without a message, and with it the approval.
+
+**Credentials, tenants and tools**
+
+- **A request cannot choose the server that gets the service token (E2A-039).** The routed MCP agent read `mcp_server_url` and `mcp_tool_name` from the request. Both now come from the configuration, a tool service keeps its own server, and the agent's tool list applies.
+- **A credential goes only to its own server (E2A-050, adapters).** `https://api.partner.example` also matched `https://api.partner.example.attacker.test`. Scheme, host, port and path are now compared one by one.
+- **An agent that the tool policy does not name gets no tool (E2A-068).** A misspelled name switched the limit off.
+- **The MCP server does not offer a posting tool on its own (E2A-066), and checks the arguments against the declared schema (E2A-067).** To offer such a tool, override `_authorize_material`; the call also needs a tenant and an `idempotency_key`.
+- **Retrieval needs a tenant (E2A-011).** Without one, `retrieve()` raises a `ValueError`.
+- **A tool without a transport is refused (E2A-010, #89).** The default `_send_request` sent nothing and reported a committed effect. For tests, use `e2a_simulated_llm.SimulatedTransport`.
+- **A tool call without a router score goes to the fallback (E2A-012, #90)**, and a score in the state counts.
+
+**Messages and claims**
+
+- **Two workers cannot both take over one expired claim on DynamoDB (E2A-048, #126, adapters).** This needed a shared owner text, such as a correlation id.
+- **A result that the store cannot hold still completes the claim (E2A-069).** The message stayed in progress and the consumer stopped, and the effect could run again later. A repeat now gets `{"result_not_stored": true}`. An error for one message no longer stops the next ones.
+- **One message that is not JSON no longer sends good ones to the dead letters (E2A-047, #125, adapters).** Its body becomes `{"_raw": ...}`.
+- **Outbox records that cannot be published step aside (E2A-051, #127).** After `outbox_max_attempts` (10) such a record is parked. While the broker itself fails, that also takes `outbox_park_after_seconds` (one hour). `sweep()` reports `errors` and `parked` and no longer raises for one record; its status is `FAILED` when nothing could be sent. `outbox.parked()` lists them and `outbox.unpark(id)` puts one back.
+- **Service Bus: a message is settled only on the connection that delivered it (E2A-052, #128, adapters).** Otherwise another, unprocessed message could disappear.
+
+**AI-DLC**
+
+- **A refused request does not touch a finished project (E2A-040, #118).** Clean-up runs only when this run started to build, and deletes only its own failed work. A gate that waits for an approval gives the phase `AWAITING_APPROVAL`.
+- **A failed build that is sent again is not a success (E2A-053, #129).** A2C must have finished, or replay a stored response.
+- **A changed agent or prompt is not "already built" (E2A-054, #130).** The answer is `REJECTED_CONFLICT`.
+- **A failed clean-up keeps the build's result (E2A-055, #131).** The project then answers `RECOVERY_REQUIRED` until a person has checked it.
+- **A build has one tenant (E2A-056).** A different `tenant_id` in the context, harness or prompt is refused.
+
+**To upgrade:**
+
+1. Put `requested_by` (from the signed-in user) in every request that can need an approval.
+2. If you use a `tool_policy`, list every agent that calls a tool, with its exact `agent_name`.
+3. Give every tool its `_send_request`, and pass the tenant to `retrieve()`.
+4. CQRS: bind a `checkpoint_store`, move the approval rule to `_requires_approval`, and call `resume()` instead of sending `approval_granted`.
+5. End partial host names in `secret_headers` and `workload_token_scopes`: a target is now a full address, with or without a path.
+6. Set an alert on `parked` in the sweep report, and on the status `FAILED`.
+7. A finished AI-DLC project answers `REJECTED_CONFLICT` once more when the same request is repeated, because the stored fingerprint is an old one. Nothing is built or deleted.
+
+Tests: `tests/test_v1220.py` and `adapters/tests/test_v1140.py`, with a test for each issue.
+
 ## v1.21.0 • One posting per request, also in Java
 
 The rules that Python has since v1.20.x now hold in e2a-java, which is versioned `1.21.0` (it was 1.11.0). **Python is unchanged**, and `e2a-adapters` stays 1.13.1. Services on e2a-java should upgrade; the points marked "behaviour change" need a look first.

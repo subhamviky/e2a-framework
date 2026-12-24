@@ -482,7 +482,7 @@ A v1.2 hook declares only what it uses, from this set. The framework passes exac
 | `_confirm` | `state`, `ctx`, `io_read`, `outcomes`, `messages` |
 | `_handle_error` | `error`, `state`, `ctx`, `messages`, `failed_keys` |
 
-An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [tools]}), limit both accessors.
+An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [tools]}), limit both accessors. Since v1.22.0, where a `tool_policy` exists, an agent that it does not name gets no tool.
 
 ## 7. Low-Level Design — Class Model
 
@@ -650,9 +650,9 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `Route` | value | `(name, by, agents, default=None, when=None, stop_if=None, material=False)` | One agent chosen by `state[by]`; no match and no default → `ValueError`. |
 | `Steps` | value | `(*steps)` | Ordered, unique names; `claim_at` = the first material step (else 0). No loops, parallel branches or graphs. |
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
-| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. |
+| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed.. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
-| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. |
+| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
 
 ### 8.2 BaseAgent

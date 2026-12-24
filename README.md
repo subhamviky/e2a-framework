@@ -93,19 +93,19 @@ These are tested contracts in a reference implementation with synthetic data, no
 
 ## Install
 
-**Install the current tag, `v1.21.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
+**Install the current tag, `v1.22.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
 
 
-    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.21.0"
+    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.22.0"
 
-Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.21.0" }`.
+Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.22.0" }`.
 The framework is the `e2a` package (`from e2a import BaseAgent, BaseWorkflow, Steps, Step`); the release
 gate is `from e2a.release import ProjectReleaseGate`; the `e2a_base` module re-exports the same names. Since v1.3 hooks use the v1.2 signature (`state, ctx, …`).
 
 **Production adapters (e2a-adapters, since v1.4.0):** DynamoDB (v1.4.0), Firestore and Cosmos DB (v1.5.0)
 implementations of the idempotency, transactional, lease and checkpoint ports; since v1.7.0 also the brokers
 (SQS/SNS, Pub/Sub, Service Bus), the secret stores and the cloud profiles `aws`, `gcp`, `azure`, in [`adapters/`](adapters/README.md),
-a separate distribution. Install it from the same Git tag. Its Python package version at `v1.21.0` is `1.13.1` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.21.0#subdirectory=adapters"`;
+a separate distribution. Install it from the same Git tag. Its Python package version at `v1.22.0` is `1.14.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.22.0#subdirectory=adapters"`;
 pick the extras you need).
 Every adapter passes the port contract kit, `e2a.port_contract`.
 
@@ -117,7 +117,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Since `v1.21.0` their version equals the tag again; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version is `1.21.0`, and `v1.22.0` does not change them; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -179,7 +179,8 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.21.0` (current; the Java library: one posting per request, typed approvals, `RECOVERY_REQUIRED`; no change in Python) | As `v1.20.0` | No DSA change |
+| `v1.22.0` (current; approvals, credentials, claims and clean-ups that could go wrong without a word) | Follows in A2C's changelog | No DSA change |
+| `v1.21.0` (the Java library: one posting per request, typed approvals, `RECOVERY_REQUIRED`; no change in Python) | As `v1.20.0` | No DSA change |
 | `v1.20.2` (no lost or repeated effect after a lost database answer, a cancelled CQRS command or a cache failure) | As `v1.20.0` | No DSA change |
 | `v1.20.1` (one effect per request when a step fails or a workflow pauses after a posting) | As `v1.20.0` | No DSA change |
 | `v1.20.0` (`create_governed_agent`, shared CQRS error classes, seven fixes) | The A2C release that pins it is in A2C's changelog | No DSA change |
