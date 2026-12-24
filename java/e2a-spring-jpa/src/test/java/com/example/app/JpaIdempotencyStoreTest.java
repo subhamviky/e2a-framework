@@ -3,11 +3,14 @@ package com.example.app;
 import com.subhamviky.e2a.core.Claim;
 import com.subhamviky.e2a.core.ClaimStatus;
 import com.subhamviky.e2a.core.IdempotencyStore;
+import com.subhamviky.e2a.jpa.IdempotencyRecordRepository;
 import com.subhamviky.e2a.jpa.JpaIdempotencyStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.PlatformTransactionManager;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -26,6 +29,12 @@ class JpaIdempotencyStoreTest {
 
     @Autowired
     AccountRepository accounts;
+
+    @Autowired
+    IdempotencyRecordRepository records;
+
+    @Autowired
+    PlatformTransactionManager transactions;
 
     @Test
     void theAutoConfigurationProvidesTheStoreAndKeepsTheApplicationsOwnEntities() {
@@ -54,11 +63,60 @@ class JpaIdempotencyStoreTest {
 
     @Test
     void concurrentClaimsHaveExactlyOneWinner() throws Exception {
+        assertEquals(1, winners("race"));
+    }
+
+    @Test
+    void concurrentRetriesOfAFailedKeyHaveExactlyOneWinner() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            String key = "retry-" + round;
+            assertEquals(ClaimStatus.CLAIMED, store.claim("t", key, "f").status());
+            store.fail("t", key);
+            assertEquals(1, winners(key), "round " + round);
+        }
+    }
+
+    @Test
+    void anUnknownOutcomeIsNeverClaimedAgainUntilItIsSettled() {
+        store.claim("t", "u1", "f");
+        store.requireRecovery("t", "u1");
+        assertEquals(ClaimStatus.RECOVERY_REQUIRED, store.claim("t", "u1", "f").status());
+        assertEquals(ClaimStatus.CONFLICT, store.claim("t", "u1", "other").status());
+        store.complete("t", "u1", 201, "{}");
+        assertEquals(ClaimStatus.REPLAY, store.claim("t", "u1", "f").status());
+        store.fail("t", "u1");
+        assertEquals(ClaimStatus.REPLAY, store.claim("t", "u1", "f").status(), "a late fail() cannot free a completed key");
+        store.claim("t", "u2", "f");
+        store.requireRecovery("t", "u2");
+        store.fail("t", "u2");
+        assertEquals(ClaimStatus.CLAIMED, store.claim("t", "u2", "f").status(), "settled as not done: free again");
+    }
+
+    @Test
+    void aClaimOlderThanItsLeaseNeedsRecovery() throws Exception {
+        IdempotencyStore shortLease = new JpaIdempotencyStore(records, transactions, Duration.ofMillis(50));
+        shortLease.claim("t", "old", "f");
+        Thread.sleep(120);
+        assertEquals(ClaimStatus.RECOVERY_REQUIRED, shortLease.claim("t", "old", "f").status());
+        assertEquals(ClaimStatus.IN_PROGRESS, store.claim("t", "old", "f").status(), "within the default lease");
+    }
+
+    @Test
+    void aCommandWhoseAnswerIsTooLongIsSavedOnceAndReplayed() {
+        assertThrows(RuntimeException.class, () -> {
+            store.claim("t", "long", "f");
+            store.complete("t", "long", 201, "x".repeat(4001));
+        });
+        store.complete("t", "long", 201, IdempotencyStore.RESULT_NOT_STORED);
+        assertEquals(IdempotencyStore.RESULT_NOT_STORED, store.claim("t", "long", "f").stored().body());
+    }
+
+    private long winners(String key) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(12);
         CountDownLatch go = new CountDownLatch(1);
         List<Callable<ClaimStatus>> calls = IntStream.range(0, 24).<Callable<ClaimStatus>>mapToObj(i -> () -> {
             go.await();
-            return store.claim("t", "race", "f").status();
+            return store.claim("t", key, "f").status();
         }).toList();
         List<Future<ClaimStatus>> futures = calls.stream().map(pool::submit).toList();
         go.countDown();
@@ -67,6 +125,6 @@ class JpaIdempotencyStoreTest {
             winners += f.get() == ClaimStatus.CLAIMED ? 1 : 0;
         }
         pool.shutdown();
-        assertEquals(1, winners);
+        return winners;
     }
 }

@@ -7,6 +7,7 @@ import com.subhamviky.e2a.core.PhysicalOutcome;
 import com.subhamviky.e2a.core.RequestContext;
 import com.subhamviky.e2a.governance.Phase;
 import com.subhamviky.e2a.llm.LlmResponse;
+import com.subhamviky.e2a.tool.EffectLog;
 import com.subhamviky.e2a.tool.ModifyAccess;
 import com.subhamviky.e2a.tool.ReadAccess;
 import com.subhamviky.e2a.tool.ToolResult;
@@ -30,13 +31,21 @@ import java.util.Set;
  *
  * Effects happen only in {@link #act}, only after an accepted evaluation and before the deadline.
  * {@code run} never throws on a hook error: a refusal goes to {@code state.refusal}, an error to
- * {@code state.errors}. An {@link ApprovalRequired} crosses upward: the workflow pauses the step.
+ * {@code state.errors}. {@code state.outcome} says what the material calls did, also when a hook
+ * failed after them. An {@link ApprovalRequired} crosses upward: the workflow pauses the step.
  */
 public abstract class BaseAgent {
 
     private static final Logger log = LoggerFactory.getLogger(BaseAgent.class);
 
     public final Map<String, Object> run(Map<String, Object> state, RequestContext ctx, E2AConfig config) {
+        EffectLog effects = new EffectLog();
+        effects.beginStep(null);
+        return run(state, ctx, config, effects);
+    }
+
+    /** As {@link #run(Map, RequestContext, E2AConfig)}, with the request's record of its effects: the workflow calls it. */
+    public final Map<String, Object> run(Map<String, Object> state, RequestContext ctx, E2AConfig config, EffectLog effects) {
         long start = System.nanoTime();
         config = config == null ? E2AConfig.empty() : config;
         state.put("tenant_id", ctx.tenantId());
@@ -66,24 +75,29 @@ public abstract class BaseAgent {
             }
             if (ctx.expired()) {
                 state.put("deadline_exceeded", true);          // nothing material after the deadline
+                if (acts()) {
+                    effects.actSkipped();
+                }
                 return state;
             }
-            List<ToolResult> outcomes = act(state, ctx, new ModifyAccess(ctx, config.tools(), allowed));
-            PhysicalOutcome outcome = confirm(state, ctx, outcomes == null ? List.of() : outcomes);
-            if (outcome != null) {
-                state.put("outcome", outcome.name());
-            }
+            List<ToolResult> outcomes = act(state, ctx, new ModifyAccess(ctx, config.tools(), allowed, effects));
+            effects.confirmed(confirm(state, ctx, effects.merge(outcomes)));
         } catch (ApprovalRequired pause) {
             throw pause;
         } catch (GovernanceRefusal refusal) {
             state.put("refusal", refusal.toMap());
         } catch (Exception error) {
+            effects.failed();                                  // recorded here: the hook may add to it, not decide it
+            recordError(error, state);
             try {
                 handleError(error, state, ctx);
-            } catch (RuntimeException ignored) {
-                // handleError must not raise; run() stays total
+            } catch (RuntimeException hookFailure) {
+                log.warn("agent {}: handleError failed: {}", name(), hookFailure.toString());
             }
         } finally {
+            if (effects.outcome() != null) {
+                state.put("outcome", effects.outcome().name());
+            }
             state.put("latency_ms", (System.nanoTime() - start) / 1_000_000);
             log.debug("agent {} tenant {} correlation {} done", name(), ctx.tenantId(), ctx.correlationId());
         }
@@ -139,9 +153,27 @@ public abstract class BaseAgent {
         return PhysicalOutcome.COMMITTED;
     }
 
-    /** Records the error in {@code state.errors}. Must not throw. */
-    @SuppressWarnings("unchecked")
+    /**
+     * Shapes a failure for the caller, for example with a friendly response. The error is already in
+     * {@code state.errors}, and the step counts as failed whatever this hook does. Must not throw.
+     */
     protected void handleError(Exception error, Map<String, Object> state, RequestContext ctx) {
+    }
+
+    /** True when this agent has an effect of its own to lose when the deadline has passed. */
+    private boolean acts() {
+        for (Class<?> c = getClass(); c != BaseAgent.class; c = c.getSuperclass()) {
+            for (var method : c.getDeclaredMethods()) {
+                if (method.getName().equals("act") && method.getParameterCount() == 3) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void recordError(Exception error, Map<String, Object> state) {
         List<Map<String, Object>> errors = (List<Map<String, Object>>) state.computeIfAbsent("errors", k -> new ArrayList<>());
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("type", error.getClass().getSimpleName());

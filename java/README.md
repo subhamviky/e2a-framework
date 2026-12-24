@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.21.0`).
 
 | Module | What it gives you |
 |---|---|
@@ -24,6 +24,32 @@ accepted evaluation and before the deadline. `run` never throws on a hook error:
 `state.refusal`, an error to `state.errors`. Entry points are `final` and hooks `protected`, so the
 compiler enforces what `e2a.conformance` checks in Python (R1, R2).
 
+## One posting per request
+
+A workflow takes one key before its first `materialStep()` and settles it on what the material calls did:
+
+| What happened | Status of the run | A repeat gets |
+|---|---|---|
+| Posted, all steps done | `COMPLETED` | `REPLAYED` |
+| Posted, then a later step failed | `FAILED`, outcome `COMMITTED` | `REPLAYED`, outcome `COMMITTED` |
+| Not known, for example a timeout | `RECOVERY_REQUIRED` | `RECOVERY_REQUIRED`, until the key is settled |
+| The ledger refused it (`NOT_COMMITTED`) | `COMPLETED`, outcome `NOT_COMMITTED` | `REPLAYED`, outcome `NOT_COMMITTED` |
+| Nothing posted: refused, failed or too late | `REFUSED`, `FAILED` | A new run |
+| The process died | None | `IN_PROGRESS`, then `RECOVERY_REQUIRED` after the lease |
+
+To settle a key, look in the ledger. Then call `store.complete(tenant, key, status, body)` if the posting is there, or `store.fail(tenant, key)` if it is not.
+
+**Approvals.** `ApprovalStage` pauses the step. When a second person has agreed, run the same request again with the same key and their decision:
+
+```java
+RequestContext approved = ctx.withApproval(new Approval("post", "ravi", "asha"));   // step, approver, requester
+workflow.execute(request, approved, config);
+```
+
+Build the `Approval` from the decision your service has stored for this request, never from the request body. Put a step that needs an approval before the first posting: there is no `resume()` yet, so a pause after a posting ends in `RECOVERY_REQUIRED`.
+
+**The lease.** `e2a.idempotency.lease` (Spring, default `PT5M`) says how long a claim may stay in progress. Keep it longer than your slowest command.
+
 ## Using it
 
 There is no package registry: build it from E2A's tag in your CI, before your own build.
@@ -32,7 +58,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.2.2
+    ref: v1.21.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -41,7 +67,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.2.2</version>
+    <version>1.21.0</version>
 </dependency>
 ```
 

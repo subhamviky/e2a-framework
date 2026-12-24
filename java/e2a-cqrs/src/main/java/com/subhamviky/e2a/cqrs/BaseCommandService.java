@@ -39,8 +39,16 @@ public abstract class BaseCommandService<I> {
         }
         CqrsResult result = executeBusinessLogic(input, context);
         commitVersioned(result, context);
-        executeOutboxCommit(result, context);
-        synchronizeCache(result, context);
+        try {
+            executeOutboxCommit(result, context);
+        } catch (RuntimeException e) {
+            throw new CommandOutcomeUnknown(e);           // the change may be saved without its event
+        }
+        try {
+            synchronizeCache(result, context);
+        } catch (RuntimeException e) {                    // the command is done; the old entry lives until its time limit
+            logger.error("cache_sync_failed: tenant {} correlation {}: {}", context.tenantId(), context.correlationId(), e.toString());
+        }
         long millis = (System.nanoTime() - start) / 1_000_000;
         if (millis > maxLatencyMillis) {
             logger.warn("command latency SLO breached: {} ms > {} ms", millis, maxLatencyMillis);
@@ -54,18 +62,21 @@ public abstract class BaseCommandService<I> {
     /**
      * Conditional commit. Here the JPA {@code @Version} columns enforce optimistic
      * concurrency when the business transaction commits, so the default is a no-op.
+     * An exception here means "not saved": the key is free for a retry.
      */
     protected void commitVersioned(CqrsResult result, CommandContext context) {
     }
 
     /**
      * Outbox publication. A store that commits the aggregate and the outbox row in
-     * one transaction folds this into the business logic (see SettlementSaga).
+     * one transaction folds this into the business logic (see SettlementSaga), which is the
+     * better way: an exception here leaves the key in RECOVERY_REQUIRED, because the change may
+     * be saved without its event.
      */
     protected void executeOutboxCommit(CqrsResult result, CommandContext context) {
     }
 
-    /** Read-model cache invalidation. No cache in this service, so a no-op. */
+    /** Read-model cache invalidation, after the command is done: an exception is logged as cache_sync_failed. */
     protected void synchronizeCache(CqrsResult result, CommandContext context) {
     }
 }

@@ -52,7 +52,7 @@ Firestore and Cosmos DB share one implementation of the ports, `e2a_adapters.cas
 
 ## Install
 
-Install the core and adapter source from the same verified E2A Git tag. For v1.20.2, the core package is 1.20.2 and the adapter package is 1.13.1. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
+Install the core and adapter source from the same verified E2A Git tag. For v1.21.0, the core package is 1.21.0 and the adapter package is 1.13.1. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
 
 ```bash
 pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.18.0" \
