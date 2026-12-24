@@ -124,7 +124,11 @@ class AIDLCStaticPipeline(BasePipeline):
     dynamic security, deployment rollout) are overridden as intentional
     pass-through no-ops rather than skipped, so BasePipeline's fixed
     seven-stage sequence still runs exactly as written — this profile
-    just has nothing for those four stages to do. A generated project's
+    just has nothing for those four stages to do. The other three stages
+    must check the generated repository, and only the project knows where
+    it is and how to test it: they raise until a subclass implements them,
+    and execute_pipeline() refuses a build without them (v1.23.0, E2A-016).
+    A generated project's
     own CI/CD workflow (produced by A2C's CICDAgent in Phase B) is what
     actually compiles, DAST-scans, and deploys, on its own first commit."""
 
@@ -135,17 +139,17 @@ class AIDLCStaticPipeline(BasePipeline):
     def _run_static_security_scans(self, config, **kwargs) -> bool:
         # SAST + secret-detection (e.g. gitleaks) against the generated
         # repository content in the Tier 3 object store.
-        return True
+        raise NotImplementedError('implement _run_static_security_scans(): scan the generated files')
 
     def _execute_test_suite(self, config, **kwargs) -> bool:
         # Runs the generated project's own tests/ directory in an
         # ephemeral build container — not a live deploy.
-        return True
+        raise NotImplementedError('implement _execute_test_suite(): run the generated tests')
 
     def _verify_scaffold_contracts(self, config, **kwargs) -> bool:
         # Asserts the Governed Entry Point rules (e2a.conformance) against
         # the GENERATED classes, not this pipeline's own.
-        return True
+        raise NotImplementedError('implement _verify_scaffold_contracts(): check the generated classes')
 
     def _run_rag_eval(self, config, **kwargs) -> float:
         return 1.0  # no RAG pipeline exists on this profile's own request path
@@ -158,6 +162,9 @@ class AIDLCStaticPipeline(BasePipeline):
 
     def _execute_deployment_rollout(self, strategy, config, **kwargs) -> dict:
         return {'skipped': 'no live deploy in the AI-DLC pipeline itself'}
+
+
+_PHASE_C_CHECKS = ('_run_static_security_scans', '_execute_test_suite', '_verify_scaffold_contracts')
 
 
 # ==================================================
@@ -255,7 +262,7 @@ class AIDLCPipelineOrchestrator:
 
         # A requested phase that cannot run is a rejected request, not a
         # build that later reports success without it.
-        problem = self.__request_problem(request)
+        problem = self.__request_problem(request) or self.__static_pipeline_problem(config)
         if problem:
             result['phase_reached'] = 'REJECTED_INVALID'
             result['errors'] = [problem]
@@ -347,6 +354,9 @@ class AIDLCPipelineOrchestrator:
             if not generator_result.get('success', False):
                 failed_keys.append(generator_key)
                 result['phase_reached'] = 'FAILED_G2C_P0'
+                # v1.23.0 (E2A-062): G2C or P0 says that this same request can never pass
+                statuses = (generator_result.get('status'), (generator_result.get('scaffold_result') or {}).get('status'))
+                result['retryable'] = not _FINAL_PHASE_A & set(statuses)
                 return result
             result['phase_reached'] = 'G2C_P0_DONE'
             self.__persist_state(result, 'G2C_P0_DONE', config)
@@ -404,8 +414,7 @@ class AIDLCPipelineOrchestrator:
             # its protected stage hooks from outside the class.
             if deadline:
                 deadline.check('Phase C')
-            static_pipeline = config.get('static_pipeline') or AIDLCStaticPipeline()
-            pipeline_report = static_pipeline.run_pipeline(
+            pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
                 message_log=message_log, failed_keys=failed_keys)
             result['pipeline_report'] = pipeline_report
@@ -517,6 +526,18 @@ class AIDLCPipelineOrchestrator:
                         f"({' or '.join(INHERITED_GENERATOR_TYPES)}), got {gtype!r}")
         return None
 
+    def __static_pipeline_problem(self, config) -> Optional[str]:
+        """v1.23.0 (E2A-016): Phase C must check something, or E2A_VERIFIED means nothing."""
+        static_pipeline = config.get('static_pipeline')
+        if static_pipeline is None:
+            return ("config['static_pipeline'] is missing: pass a subclass of AIDLCStaticPipeline that checks the "
+                    'generated project')
+        missing = [name for name in _PHASE_C_CHECKS if isinstance(static_pipeline, AIDLCStaticPipeline)
+                   and getattr(type(static_pipeline), name) is getattr(AIDLCStaticPipeline, name)]
+        if missing:
+            return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
+        return None
+
     def __trigger_compensation(self, result, config, correlation_id=None):
         """Undo what this run wrote. False when the clean-up itself failed (v1.22.0, E2A-055): the caller
         still gets the build's result, with both errors, and the project's claim becomes UNKNOWN."""
@@ -589,6 +610,8 @@ class _ArtifactRegistryAdapter:
 
 # statuses of G2C and P0 that say: another request, an earlier one, or nobody wrote this
 _NOT_OURS = frozenset({'conflict', 'in_progress', 'recovery_required', 'replay', 'failed_final'})
+# ... and those that say: do not send the same request again
+_FINAL_PHASE_A = frozenset({'critic_threshold_not_met', 'failed_final', 'conflict', 'recovery_required'})
 
 
 def _unfinished_phase_b(sdlc_result) -> Optional[str]:
@@ -618,7 +641,11 @@ class AIDLCSagaCompensator:
     Deleting an orphaned abstract class is opt-in
     (config['compensation_delete_orphan_abstract']) and allowed only to the
     build that created it fresh, after the last reference is released; G2C
-    and P0 report a replay whose output is missing as recovery_required."""
+    and P0 report a replay whose output is missing as recovery_required.
+
+    The five hooks that delete or revert know nothing of the project's storage: a project
+    implements them. Until then the report says ..._not_implemented, and the files are still
+    there (v1.23.0, E2A-017)."""
 
     def compensate(self, result: 'AIDLCPipelineResult', config: Dict[str, Any] = None,
                     correlation_id: str = None, **kwargs) -> Dict[str, Any]:
@@ -664,10 +691,10 @@ class AIDLCSagaCompensator:
         return {'phase_compensated': phase, 'actions': actions}
 
     def _delete_scaffold(self, result, config) -> str:
-        return 'scaffold_deleted'  # object-store delete under the build_key prefix
+        return 'scaffold_delete_not_implemented'  # yours: object-store delete under the build_key prefix
 
     def _delete_inherited_class(self, result, config) -> str:
-        return 'inherited_class_deleted'
+        return 'inherited_class_delete_not_implemented'
 
     def _delete_abstract_class_if_orphaned(self, result, config) -> str:
         """Release this build's reference on the shared abstract class (one
@@ -690,15 +717,16 @@ class AIDLCSagaCompensator:
             if me not in rec.get('refs', []):
                 return 'abstract_class_untouched'
             refs = [r for r in rec['refs'] if r != me]
-            orphan = (allow_delete and not refs and rec.get('created_by') == me
+            unused = (allow_delete and not refs and rec.get('created_by') == me
                       and not rec.get('deleted'))
+            orphan = unused and type(self)._delete_object is not AIDLCSagaCompensator._delete_object
             res = store.put_if_version(key, dict(rec, refs=refs, deleted=bool(rec.get('deleted')) or orphan),
                                        ver, config)
             if res.committed:
                 if orphan:
                     self._delete_object(path, config)
                     return 'abstract_class_orphan_deleted'
-                return 'abstract_reference_released'
+                return 'abstract_class_delete_not_implemented' if unused else 'abstract_reference_released'
         raise ConcurrencyConflict(f'could not release artifact reference {key!r}')
 
     def _delete_object(self, path, config) -> None:
@@ -706,10 +734,10 @@ class AIDLCSagaCompensator:
         return None
 
     def _delete_a2c_artifacts(self, result, config) -> str:
-        return 'a2c_artifacts_deleted'
+        return 'a2c_artifacts_delete_not_implemented'
 
     def _revert_git_branch(self, result, config) -> str:
-        return 'git_branch_reverted'
+        return 'git_branch_revert_not_implemented'
 
     def _route_to_dlq(self, result, config, **kwargs) -> None:
         queue_url = resolve_config('dlq_queue_url', config)

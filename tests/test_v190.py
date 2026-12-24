@@ -299,7 +299,7 @@ GOLDEN = [{"id": "g1", "input": {"order_id": "o-1"},
 
 def test_a_case_with_expect_is_scored_without_writing_a_scorer(tmp_path):
     gate = RefundGate(root=gate_project(tmp_path, GOLDEN), run_tests=False)
-    report = gate.run_pipeline({"fleet_replica_count": 1})
+    report = gate.run_pipeline({"fleet_replica_count": 1, "release_gate_allow_missing_evals": True})
     assert report["status"] == "SUCCESS", report.get("error")
     assert gate.evidence["evaluation"][0]["score"] == 1.0
     assert gate.evidence["run"]["evidence_kind"] == "wiring" and gate.evidence["run"]["profile"] == "simulated"

@@ -144,6 +144,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | online_eval_sample_rate | ONLINE_EVAL_SAMPLE_RATE | 0.1 | e2a.evals.submit_online() — share of settled runs submitted (deterministic by correlation id), 0 to 1 |
 | online_eval_max_per_minute | ONLINE_EVAL_MAX_PER_MINUTE | 600 | e2a.evals.submit_online() — budget: at most this many submissions per minute per evaluator (0 = no limit) |
+| release_gate_allow_missing_evals | E2A_RELEASE_GATE_ALLOW_MISSING_EVALS | False | v1.23.0: BasePipeline / ProjectReleaseGate — true: a project without evaluation or red-team cases may pass; false: its status is INCOMPLETE |
 | eval_trials | EVAL_TRIALS | 1 | ProjectReleaseGate — runs per evaluation case (variance, pass@k); 1 = one run, as before v1.9.0 |
 
 ### Validation
