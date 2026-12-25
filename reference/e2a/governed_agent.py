@@ -13,7 +13,8 @@ facts, the model explains them, and your check decides whether the answer is use
 
 It is a convenience over subclassing, not a second runtime: the model service, governance engine,
 stores and tools still come from the config, and every step runs in BaseAgent.run(). The question
-is state['query'], the field FirewallStage screens by default.
+is state['query'], the field that FirewallStage masks by default; it searches every field for injected
+instructions, so also what the caller adds beside the question.
 
 What it does not offer, on purpose:
   * a step that changes business data: subclass BaseAgent (_act, _confirm) inside a BaseWorkflow;
