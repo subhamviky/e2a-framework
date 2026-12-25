@@ -100,6 +100,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('credential_provider', None, None, str, 'Bindings', 'BaseToolService — a BaseCredentialProvider (object reference); default: auth_token'),
     _k('dlp_patterns', 'E2A_DLP_PATTERNS', [], _to_json_list, 'LLM service', 'v1.6.0: extra egress DLP patterns [{name, regex, validator?}], compiled at construction'),
     _k('injection_patterns', 'E2A_INJECTION_PATTERNS', [], _to_json_list, 'LLM service', 'v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction'),
+    _k('dlp_mask_email', 'E2A_DLP_MASK_EMAIL', False, _to_bool, 'LLM service', 'v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see'),
     _k('dlp_patterns_replace', 'E2A_DLP_PATTERNS_REPLACE', False, _to_bool, 'LLM service', 'v1.6.0: true replaces the built-in DLP patterns instead of adding to them'),
     # -- v1.6.1 (design note MP-04): routes, features, telemetry, admission, scopes --
     _k('model_routes', 'E2A_MODEL_ROUTES', [], _to_json_list, 'LLM service', 'v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once'),
@@ -149,6 +150,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('online_evaluator', None, None, str, 'Engines (object references)', 'BaseWorkflow.execute() — e2a.evals.BaseOnlineEvaluator; a settled run is submitted for online evaluation (v1.9.0)'),
     _k('online_eval_sample_rate', 'ONLINE_EVAL_SAMPLE_RATE', 0.1, float, 'Evaluation', 'e2a.evals.submit_online() — share of settled runs submitted (deterministic by correlation id), 0 to 1'),
     _k('online_eval_max_per_minute', 'ONLINE_EVAL_MAX_PER_MINUTE', 600, int, 'Evaluation', 'e2a.evals.submit_online() — budget: at most this many submissions per minute per evaluator (0 = no limit)'),
+    _k('release_gate_allow_missing_evals', 'E2A_RELEASE_GATE_ALLOW_MISSING_EVALS', False, _to_bool, 'Evaluation', 'v1.23.0: BasePipeline / ProjectReleaseGate — true: a project without evaluation or red-team cases may pass; false: its status is INCOMPLETE'),
     _k('eval_trials', 'EVAL_TRIALS', 1, int, 'Evaluation', 'ProjectReleaseGate — runs per evaluation case (variance, pass@k); 1 = one run, as before v1.9.0'),
     _k('governance_engine', None, None, str, 'Engines (object references)', 'BaseAgent.run() — BaseGovernanceFramework instance'),
     _k('llm_service', None, None, str, 'Engines (object references)', 'BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required)'),

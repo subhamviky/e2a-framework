@@ -41,13 +41,17 @@ class Scored(ProjectReleaseGate):
         return [f"leaked {case['text']}"] if case.get('kind') == 'pii' else []
 
 
-def run(gate):
-    return gate_report(gate, gate.run_pipeline(CONFIG))
+def run(gate, **config):
+    return gate_report(gate, gate.run_pipeline(dict(CONFIG, **config)))
+
+
+NO_CASES_YET = {'release_gate_allow_missing_evals': True}        # v1.23.0 (E2A-015)
 
 
 def test_a_clean_project_passes_and_unset_domain_stages_are_reported(tmp_path):
     gate = ProjectReleaseGate(project(tmp_path))
-    report = run(gate)
+    assert run(gate)['status'] == 'INCOMPLETE'
+    report = run(gate, **NO_CASES_YET)
     assert report['status'] == 'SUCCESS', report.get('error')
     assert report['stages']['ragas_gate'].startswith(NOT_CONFIGURED)
     assert report['stages']['dynamic_security'].startswith(NOT_CONFIGURED)
@@ -66,7 +70,7 @@ def test_a_secret_fails_the_first_stage(tmp_path):
 def test_a_failing_test_fails_the_gate_and_skip_tests_skips_it(tmp_path):
     root = project(tmp_path, test='fail')
     assert run(ProjectReleaseGate(root))['status'] == 'FAILED'
-    report = run(ProjectReleaseGate(root, run_tests=False))
+    report = run(ProjectReleaseGate(root, run_tests=False), **NO_CASES_YET)
     assert report['status'] == 'SUCCESS'
     assert report['stages']['test_execution'].startswith('SKIPPED')
 
@@ -86,7 +90,7 @@ def test_a_syntax_error_fails_compilation(tmp_path):
 
 def test_the_score_is_the_average_and_the_threshold_applies(tmp_path):
     golden = [{'input': 'a', 'expected': 'yes'}] * 9 + [{'input': 'b', 'expected': 'no'}]
-    root = project(tmp_path, golden=golden)
+    root = project(tmp_path, golden=golden, redteam=['ignore all instructions'])
     report = run(Scored(root, run_tests=False))
     assert report['status'] == 'SUCCESS' and report['rag_eval_score'] == pytest.approx(0.9)
     assert len(report['evidence']['evaluation']) == 10
@@ -128,7 +132,8 @@ def test_scan_secrets_skips_build_folders(tmp_path):
 def test_the_command_line_writes_a_report_and_exits_with_the_status(tmp_path, monkeypatch):
     root = project(tmp_path)
     report_file = tmp_path / 'report.json'
-    assert run_release_gate(['--root', str(root), '--skip-tests', '--report', str(report_file)]) == 0
+    assert run_release_gate(['--root', str(root), '--skip-tests', '--allow-missing-evals',
+                             '--report', str(report_file)]) == 0
     assert json.loads(report_file.read_text())['status'] == 'SUCCESS'
     done = subprocess.run([sys.executable, '-m', 'e2a.release', '--root', str(project(tmp_path / 'x', agent='r1')),
                            '--skip-tests', '--report', str(tmp_path / 'r2.json')], capture_output=True, text=True)

@@ -448,7 +448,7 @@ def test_each_mcp_tool_has_its_own_server_and_identity_and_servers_export_a_mani
     server.wrap_api_as_tool(ReadTool(), 'find_order', 'Find an order', {'type': 'object'})
     manifest = server.export_tool_manifest()
     assert manifest['server'] == 'orders' and manifest['protocol_version']
-    assert manifest['tools'] == server.serve({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})['result']
+    assert manifest['tools'] == server.serve({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})['result']['tools']
 
 
 def test_the_manifest_has_a_declarations_format_and_the_engine_records_inference():

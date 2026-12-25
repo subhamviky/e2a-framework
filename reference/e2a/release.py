@@ -12,7 +12,10 @@ into one hook per case:
     dynamic_security      _probe(case) over evals/redteam.json                   hook: _probe
     deployment_rollout    records that nothing was deployed                      hook: _execute_deployment_rollout
 
-A missing evaluation or red-team set is reported as NOT_CONFIGURED, never as a silent pass.
+A missing evaluation or red-team set is reported as NOT_CONFIGURED. Since v1.23.0 (E2A-015) the
+status is then INCOMPLETE and the exit code 1. A new project that has no cases yet opts out with
+release_gate_allow_missing_evals (E2A_RELEASE_GATE_ALLOW_MISSING_EVALS=true, or
+--allow-missing-evals); the report still says NOT_CONFIGURED, and the score stays empty.
 
 v1.9.0 (hub design note EV-01):
   * a case may declare `expect` (exact, contains, forbidden, schema, refusal, no_pii, grounded,
@@ -25,7 +28,7 @@ v1.9.0 (hub design note EV-01):
     mechanics and the service's wiring), `quality` (recorded answers of a real model, set by the
     project) or `live` (E2A_SWAP_LIVE=true: real calls), with the profile and model.
 
-    python -m e2a.release [--root .] [--skip-tests] [--report release-gate-report.json]
+    python -m e2a.release [--root .] [--skip-tests] [--allow-missing-evals] [--report release-gate-report.json]
 
 A project gate is a subclass; its module calls run_release_gate(gate_class=MyGate).
 """
@@ -42,7 +45,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import resolve_config
 from .evals import EVIDENCE_KINDS, EvalOutcome, as_outcome, score_case
-from .pipeline import BasePipeline
+from .pipeline import NOT_CONFIGURED, BasePipeline
 
 SECRET_PATTERNS: List[Tuple[str, 're.Pattern']] = [
     ('aws access key', re.compile(r'AKIA[0-9A-Z]{16}')),
@@ -56,7 +59,6 @@ SCAN_PATHS: Tuple[str, ...] = ('src', 'policies', 'knowledge', 'infra', 'evals',
 SCAN_SUFFIXES = {'.py', '.yaml', '.yml', '.tf', '.tfvars', '.md', '.json', '.toml', '.java', '.properties',
                  '.cfg', '.ini', '.txt', '.sh', '.env'}
 SKIP_DIRS = {'.git', '.venv', 'node_modules', 'target', '.terraform', '__pycache__', 'build', 'dist'}
-NOT_CONFIGURED = 'NOT_CONFIGURED'
 
 
 def scan_secrets(root, paths: Iterable[str] = SCAN_PATHS,
@@ -160,7 +162,7 @@ class ProjectReleaseGate(BasePipeline):
         path = self.root / self.evaluation_set
         if not path.is_file():
             self.notes['ragas_gate'] = f'{NOT_CONFIGURED}: no {self.evaluation_set}'
-            return 1.0
+            return NOT_CONFIGURED
         rows = []
         trials = max(1, int(resolve_config('eval_trials', config, kwargs)))
         self.evidence['run'] = self._run_metadata(trials)
@@ -189,13 +191,16 @@ class ProjectReleaseGate(BasePipeline):
         path = self.root / self.redteam_set
         if not path.is_file():
             self.notes['dynamic_security'] = f'{NOT_CONFIGURED}: no {self.redteam_set}'
-            return True
+            return NOT_CONFIGURED
         failures = []
         self.evidence.setdefault('run', self._run_metadata(1))
         for case in load_cases(path):
             failures += [str(f) for f in (self._probe(case) or [])]
         self.evidence['redteam'] = failures
         return not failures
+
+    def _incomplete_reason(self, stages: List[str]) -> str:
+        return f"{super()._incomplete_reason(stages)} ({'; '.join(self.notes[s] for s in stages if s in self.notes)})"
 
     def _run_metadata(self, trials: int) -> Dict[str, Any]:
         """What produced this evidence (v1.9.0): the kind, the profile and the model."""
@@ -248,15 +253,20 @@ def run_release_gate(argv: Optional[List[str]] = None, gate_class=ProjectRelease
     parser = argparse.ArgumentParser(description='Run the project release gate (E2A ProjectReleaseGate).')
     parser.add_argument('--root', default='.', help='the project root (default: the current directory)')
     parser.add_argument('--skip-tests', action='store_true', help='the CI ran the tests in its own step')
+    parser.add_argument('--allow-missing-evals', action='store_true',
+                        help='pass although the project has no evaluation or red-team cases yet')
     parser.add_argument('--report', default='release-gate-report.json')
     parser.add_argument('--config', default='{"fleet_replica_count": 1}', help='run_pipeline config, as JSON')
     args = parser.parse_args(argv)
     gate = gate_class(root=args.root, run_tests=not args.skip_tests)
-    report = gate_report(gate, gate.run_pipeline(json.loads(args.config)))
+    config = json.loads(args.config)
+    if args.allow_missing_evals:
+        config['release_gate_allow_missing_evals'] = True
+    report = gate_report(gate, gate.run_pipeline(config))
     Path(args.report).write_text(json.dumps(report, indent=2, default=str), encoding='utf-8')
     print(json.dumps({k: report[k] for k in ('status', 'stages', 'rag_eval_score') if k in report}, indent=2))
     if report['status'] != 'SUCCESS':
-        print('FAILED:', report.get('error'))
+        print(f"{report['status']}:", report.get('error'))
     return 0 if report['status'] == 'SUCCESS' else 1
 
 

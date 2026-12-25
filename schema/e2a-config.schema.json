@@ -114,6 +114,15 @@
       "registered_by": "e2a"
     },
     {
+      "key": "dlp_mask_email",
+      "type": "boolean",
+      "group": "LLM service",
+      "env": "E2A_DLP_MASK_EMAIL",
+      "default": false,
+      "used_by": "v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see",
+      "registered_by": "e2a"
+    },
+    {
       "key": "dlp_patterns_replace",
       "type": "boolean",
       "group": "LLM service",
@@ -533,6 +542,15 @@
       "env": "ONLINE_EVAL_MAX_PER_MINUTE",
       "default": 600,
       "used_by": "e2a.evals.submit_online() \u2014 budget: at most this many submissions per minute per evaluator (0 = no limit)",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "release_gate_allow_missing_evals",
+      "type": "boolean",
+      "group": "Evaluation",
+      "env": "E2A_RELEASE_GATE_ALLOW_MISSING_EVALS",
+      "default": false,
+      "used_by": "v1.23.0: BasePipeline / ProjectReleaseGate \u2014 true: a project without evaluation or red-team cases may pass; false: its status is INCOMPLETE",
       "registered_by": "e2a"
     },
     {
@@ -1634,6 +1652,7 @@
               "credential_provider",
               "dlp_patterns",
               "injection_patterns",
+              "dlp_mask_email",
               "dlp_patterns_replace",
               "model_routes",
               "structured_output_strict",
@@ -1680,6 +1699,7 @@
               "online_evaluator",
               "online_eval_sample_rate",
               "online_eval_max_per_minute",
+              "release_gate_allow_missing_evals",
               "eval_trials",
               "governance_engine",
               "llm_service",

@@ -36,6 +36,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | dlp_patterns | E2A_DLP_PATTERNS | [] | v1.6.0: extra egress DLP patterns [{name, regex, validator?}], compiled at construction |
 | injection_patterns | E2A_INJECTION_PATTERNS | [] | v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction |
+| dlp_mask_email | E2A_DLP_MASK_EMAIL | False | v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see |
 | dlp_patterns_replace | E2A_DLP_PATTERNS_REPLACE | False | v1.6.0: true replaces the built-in DLP patterns instead of adding to them |
 | model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
 | structured_output_strict | E2A_STRUCTURED_OUTPUT_STRICT | False | v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it |
@@ -143,6 +144,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | online_eval_sample_rate | ONLINE_EVAL_SAMPLE_RATE | 0.1 | e2a.evals.submit_online() — share of settled runs submitted (deterministic by correlation id), 0 to 1 |
 | online_eval_max_per_minute | ONLINE_EVAL_MAX_PER_MINUTE | 600 | e2a.evals.submit_online() — budget: at most this many submissions per minute per evaluator (0 = no limit) |
+| release_gate_allow_missing_evals | E2A_RELEASE_GATE_ALLOW_MISSING_EVALS | False | v1.23.0: BasePipeline / ProjectReleaseGate — true: a project without evaluation or red-team cases may pass; false: its status is INCOMPLETE |
 | eval_trials | EVAL_TRIALS | 1 | ProjectReleaseGate — runs per evaluation case (variance, pass@k); 1 = one run, as before v1.9.0 |
 
 ### Validation

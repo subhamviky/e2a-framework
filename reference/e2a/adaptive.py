@@ -16,6 +16,10 @@ class TurnBudget:
 
     Failed and cancelled attempts remain charged. No admission lock spans I/O.
     Cost is in millionths of the application's billing currency.
+
+    A 'dispatch' reservation (v1.23.0, E2A-025) is for a call whose handler reserves its own
+    model and tool calls: it checks deadline, depth, tokens and cost, but it is not counted as a
+    call and takes no concurrency slot.
     """
     def __init__(self, config=None, *, overrides=None, deadline=None):
         limits = {key: resolve_config('adaptive_' + key, config, overrides)
@@ -37,13 +41,15 @@ class TurnBudget:
 
     @contextmanager
     def reserve(self, kind, *, depth, tokens=0, cost_micros=None):
-        if kind not in ('model', 'tool', 'delegation') or any(type(v) is not int or v < 0
+        if kind not in ('model', 'tool', 'delegation', 'dispatch') or any(type(v) is not int or v < 0
                                                 for v in (depth, tokens, cost_micros)):
             raise ValueError('explicit upper bounds required')
         if depth < 1 or (kind == 'model' and not tokens):
             raise ValueError('positive depth and model token reservation required')
-        leaf = kind != 'delegation'
-        charges = {kind + '_calls': 1, 'tokens': tokens, 'cost_micros': cost_micros}
+        leaf = kind in ('model', 'tool')
+        charges = {'tokens': tokens, 'cost_micros': cost_micros}
+        if kind != 'dispatch':
+            charges[kind + '_calls'] = 1
         with self._lock:
             self.deadline.check('adaptive call')
             if (depth > self.limits['depth'] or (leaf and self._active >= self.limits['concurrency'])

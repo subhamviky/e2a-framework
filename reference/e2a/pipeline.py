@@ -42,6 +42,9 @@ SECRET_PATTERNS = [
 _BINARY_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.gz', '.jar', '.class', '.pyc', '.so',
                     '.whl', '.ico', '.woff', '.woff2', '.parquet'}
 
+# v1.23.0 (E2A-015): what _run_rag_eval and _run_dynamic_security_checks return when the project has no cases
+NOT_CONFIGURED = 'NOT_CONFIGURED'
+
 
 class BasePipeline(ABC, _PropagationMixin):
  
@@ -110,11 +113,13 @@ class BasePipeline(ABC, _PropagationMixin):
  
             min_faithfulness = float(resolve_config('faithfulness_threshold', config, kwargs))
             rag_score = self._run_rag_eval(config, **kwargs)
-            report['rag_eval_score'] = rag_score
-            if rag_score < min_faithfulness:
+            unchecked = ['ragas_gate'] if rag_score == NOT_CONFIGURED else []
+            report['rag_eval_score'] = None if unchecked else rag_score
+            if not unchecked and rag_score < min_faithfulness:
                 raise ValueError(f'RAGAS gate failed: {rag_score} below threshold {min_faithfulness}.')
-            report['stages']['ragas_gate'] = 'PASSED'
-            self._log(message_log, correlation_id, 'INFO', 'ragas_gate_passed', score=rag_score)
+            report['stages']['ragas_gate'] = NOT_CONFIGURED if unchecked else 'PASSED'
+            if not unchecked:
+                self._log(message_log, correlation_id, 'INFO', 'ragas_gate_passed', score=rag_score)
  
             # v1.6.1: `artifact_matrix` replaces the default list (a deployment whose retrieval or
             # tools are managed services builds fewer images)
@@ -125,10 +130,20 @@ class BasePipeline(ABC, _PropagationMixin):
             report['stages']['artifact_compilation'] = 'PASSED'
             self._log(message_log, correlation_id, 'INFO', 'artifacts_compiled', count=len(artifacts))
  
-            if not self._run_dynamic_security_checks(config, **kwargs):
+            security = self._run_dynamic_security_checks(config, **kwargs)
+            if not security:
                 raise ValueError('DAST failed in the ephemeral staging sandbox.')
-            report['stages']['dynamic_security'] = 'PASSED'
-            self._log(message_log, correlation_id, 'INFO', 'dynamic_security_passed')
+            if security == NOT_CONFIGURED:
+                unchecked.append('dynamic_security')
+            else:
+                self._log(message_log, correlation_id, 'INFO', 'dynamic_security_passed')
+            report['stages']['dynamic_security'] = NOT_CONFIGURED if security == NOT_CONFIGURED else 'PASSED'
+            if unchecked and not resolve_config('release_gate_allow_missing_evals', config, kwargs):
+                # v1.23.0 (E2A-015): nothing failed, but nothing was measured either: not a release
+                report['status'] = 'INCOMPLETE'
+                report['error'] = self._incomplete_reason(unchecked)
+                self._log(message_log, correlation_id, 'WARN', 'pipeline_incomplete', stages=unchecked)
+                return report
  
             strategy = str(resolve_config('deployment_strategy', config, kwargs)).upper()
             deploy_meta = self._execute_deployment_rollout(strategy, config, **kwargs)
@@ -145,6 +160,11 @@ class BasePipeline(ABC, _PropagationMixin):
             report['message_log'] = message_log
         return report
  
+    def _incomplete_reason(self, stages: List[str]) -> str:
+        """Hook (v1.23.0): report['error'] of an INCOMPLETE run; stages: those without any cases."""
+        return (f"no cases for {', '.join(stages)}: add them, or set release_gate_allow_missing_evals "
+                '(E2A_RELEASE_GATE_ALLOW_MISSING_EVALS) for a project that has none yet')
+
     def _validate_capacity_budget(self, config, **kwargs) -> List[str]:
         """Part of the scaffold-compliance gate: the capacity equation
         (replicas x per-instance concurrency vs pools, ceilings, retry
@@ -203,7 +223,7 @@ class BasePipeline(ABC, _PropagationMixin):
     @abstractmethod
     def _run_rag_eval(self, config, **kwargs) -> float:
         """RAGAS faithfulness score against a golden dataset. See the
-        NIAH reference implementation for a concrete example."""
+        NIAH reference implementation for a concrete example. NOT_CONFIGURED when there is none."""
  
     @abstractmethod
     def _compile_artifact(self, artifact_name, config, **kwargs) -> bool:
@@ -212,7 +232,7 @@ class BasePipeline(ABC, _PropagationMixin):
     @abstractmethod
     def _run_dynamic_security_checks(self, config, **kwargs) -> bool:
         """DAST against a running instance in an ephemeral sandbox —
-        shares infrastructure with the NIAH testing pattern."""
+        shares infrastructure with the NIAH testing pattern. NOT_CONFIGURED when there are no cases."""
  
     @abstractmethod
     def _execute_deployment_rollout(self, strategy, config, **kwargs) -> dict:

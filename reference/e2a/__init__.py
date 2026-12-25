@@ -45,4 +45,4 @@ from .paged_index import PagedIndex
 from .model_bootstrap import build_profile_llm
 from .governed_agent import create_governed_agent
 
-__version__ = "1.22.0"
+__version__ = "1.23.0"

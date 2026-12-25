@@ -31,14 +31,28 @@ public abstract class BaseOrchestrator {
         this.json = json;
     }
 
-    /** Single public entry point. */
+    /**
+     * Single public entry point. A request without a tenant, and a command without an idempotency key,
+     * is refused with 400 (v1.23.0): such callers would share one key and get each other's answer.
+     */
     public final CqrsResult execute(CqrsRequest request) {
+        CommandContext ctx = request.context();
+        if (ctx == null || isBlank(ctx.tenantId())) {
+            return CqrsResult.error(400, "A tenant is required");
+        }
         if (isReadScenario(request)) {
             return runQuery(request);
         }
-        CommandContext ctx = request.context();
+        if (isBlank(ctx.idempotencyKey())) {
+            return CqrsResult.error(400, "An Idempotency-Key is required");
+        }
         String fingerprint = requestFingerprint(request);
-        Claim claim = store.claim(ctx.tenantId(), ctx.idempotencyKey(), fingerprint);
+        Claim claim;
+        try {
+            claim = store.claim(ctx.tenantId(), ctx.idempotencyKey(), fingerprint);
+        } catch (IllegalArgumentException e) {                     // for example a key that is too long to store
+            return CqrsResult.error(400, e.getMessage());
+        }
         switch (claim.status()) {
             case REPLAY:
                 return new CqrsResult(claim.stored().status(), parse(claim.stored().body()), true);
@@ -66,6 +80,10 @@ public abstract class BaseOrchestrator {
         }
         storeResult(ctx, result);
         return result;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     /** The command is done: nothing that goes wrong here may free the key or fail the request. */

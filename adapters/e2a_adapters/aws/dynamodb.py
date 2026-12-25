@@ -67,6 +67,31 @@ def _dump(value: Any) -> str:
     return text
 
 
+class _SameCredentials:
+    """A botocore credential provider that hands on one credentials object."""
+
+    def __init__(self, credentials):
+        self._credentials = credentials
+
+    def load_credentials(self):
+        return self._credentials
+
+
+def _low_level_client(table):
+    """The client for a boto3 Table resource. The Table's own client converts Python values itself, so
+    the adapter needs another one: same credentials, region, endpoint and settings (v1.15.0, E2A-049;
+    before, the default credentials, so a table of another account or role was not the one used). The
+    credentials object is passed on, not its present keys, so those of an assumed role keep refreshing."""
+    import boto3
+    import botocore.session
+    source = table.meta.client
+    session = botocore.session.get_session()
+    session.register_component('credential_provider', _SameCredentials(source._request_signer._credentials))
+    return boto3.Session(botocore_session=session).client(
+        'dynamodb', region_name=source.meta.region_name, endpoint_url=source.meta.endpoint_url,
+        config=source.meta.config)
+
+
 class _DynamoDB:
     """Shared plumbing: the client, the table and the key layout."""
 
@@ -74,12 +99,7 @@ class _DynamoDB:
                  partition_key: str = 'pk', sort_key: str = 'sk', ttl_attribute: str = 'ttl',
                  clock: Callable[[], float] = time.time):
         if table is not None:
-            # a boto3 Table resource. Its meta.client converts Python values itself, so the adapter
-            # builds its own low-level client (thread-safe) for the same region and endpoint.
-            import boto3
-            meta = table.meta.client.meta
-            client = boto3.client('dynamodb', region_name=meta.region_name, endpoint_url=meta.endpoint_url)
-            table_name = table.name
+            client, table_name = _low_level_client(table), table.name
         if client is None or not table_name:
             raise ValueError('give a boto3 Table, or client= and table_name=')
         self.client, self.table_name, self.prefix = client, table_name, prefix
@@ -372,6 +392,7 @@ class DynamoDBCheckpointStore(_DynamoDB, BaseCheckpointStore):
     """A paused workflow's checkpoint as JSON, with its status as a separate attribute so that
     decide() is one conditional update (PENDING -> APPROVED | REJECTED)."""
     capabilities = frozenset({'checkpoint_store'})
+    save_if_absent = True
     _table_key = 'dynamodb_checkpoint_table'
 
     def __init__(self, *args, ttl_seconds: Optional[int] = None, **kwargs):
@@ -381,12 +402,21 @@ class DynamoDBCheckpointStore(_DynamoDB, BaseCheckpointStore):
     def _k(self, checkpoint_id: str):
         return self._key('CKPT', checkpoint_id)
 
-    def save(self, checkpoint, config=None, **kw):
-        item = {**self._k(checkpoint['checkpoint_id']), 'data': _s(_dump(checkpoint)),
+    def save(self, checkpoint, config=None, **kw) -> bool:
+        """Create if absent, in one conditional write; False when the id exists (v1.15.0, E2A-013)."""
+        key, write_id = self._k(checkpoint['checkpoint_id']), uuid.uuid4().hex
+        item = {**key, 'write_id': _s(write_id), 'data': _s(_dump(checkpoint)),
                 'status': _s(checkpoint.get('status', 'PENDING')), 'tenant_id': _s(checkpoint.get('tenant_id') or '-')}
         if self.ttl_seconds:
             item[self.ttl_attribute] = _n(int(self.clock() + self.ttl_seconds))
-        self.client.put_item(TableName=self.table_name, Item=item)
+        try:
+            self.client.put_item(TableName=self.table_name, Item=item, ConditionExpression='attribute_not_exists(#pk)',
+                                 ExpressionAttributeNames={'#pk': self.pk})
+        except ClientError as e:
+            if not is_condition_failure(e):
+                raise
+            return self._own_write(key, write_id) is not None
+        return True
 
     def load(self, checkpoint_id, config=None, **kw):
         item = self._read(self._k(checkpoint_id))

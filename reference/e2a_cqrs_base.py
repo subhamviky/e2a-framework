@@ -21,7 +21,7 @@ from e2a_base import (resolve_config,   # central config registry (E2A_CONFIG) â
                       PhysicalOutcome, _DETERMINISTIC_ERRORS,   # shared concurrency contracts
                       DehydrationInterrupt, NFRViolationError)   # v1.20.0: one definition for both profiles
 from e2a.observability import BaseObservability as _AgenticObservability
-from e2a.ports import BaseCheckpointStore, complete_claim
+from e2a.ports import BaseCheckpointStore, complete_claim, save_checkpoint
 from e2a.workflows import ResumeRefused
 
 logging.basicConfig(level=logging.INFO)
@@ -334,16 +334,17 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             logging.warning('%s: paused for approval without config["checkpoint_store"]: the command cannot be '
                             'resumed', type(self).__name__)
             return
-        checkpoint_id = str(uuid.uuid4())
         requester = request.get('requested_by', request.get('user_id'))
         if not requester:
             logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
                             'check will refuse every decision', type(self).__name__)
-        store.save({'checkpoint_id': checkpoint_id, 'tenant_id': ctx['tenant_id'], 'status': 'PENDING', 'step': None,
+        # v1.23.0 (E2A-013): the same command sent again while it waits keeps its one approval task
+        state['checkpoint_id'] = save_checkpoint(
+            store, {'tenant_id': ctx['tenant_id'], 'status': 'PENDING', 'step': None,
                     'state': request, 'idempotency_key': ctx['idempotency_key'],
                     'correlation_id': ctx['correlation_id'], 'requested_by': requester, 'reason': reason,
-                    'created_at': time.time()}, config, tenant_id=ctx['tenant_id'])
-        state['checkpoint_id'] = checkpoint_id
+                    'created_at': time.time()},
+            [ctx['idempotency_key'], None, self._request_fingerprint(request, config), requester], config)
 
     def __run(self, state, config, kwargs, approved=False):
         config = config or {}

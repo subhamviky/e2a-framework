@@ -24,6 +24,10 @@ import java.util.Optional;
  */
 public class JpaIdempotencyStore implements IdempotencyStore {
 
+    /** The column widths of schema.sql. */
+    private static final int MAX_TENANT = 40;
+    private static final int MAX_KEY = 100;
+
     private final IdempotencyRecordRepository repository;
     private final TransactionTemplate tx;
     private final Duration lease;
@@ -39,19 +43,45 @@ public class JpaIdempotencyStore implements IdempotencyStore {
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
+    /**
+     * @throws IllegalArgumentException when the tenant or the key does not fit into its column (v1.23.0):
+     *     nothing was claimed, and the same request can never be
+     */
     @Override
     public Claim claim(String tenantId, String key, String fingerprint) {
-        IdempotencyRecord.Key id = new IdempotencyRecord.Key(tenantId, key);
-        try {
-            tx.executeWithoutResult(s -> repository.saveAndFlush(new IdempotencyRecord(tenantId, key, fingerprint)));
-            return Claim.of(ClaimStatus.CLAIMED);
-        } catch (DataIntegrityViolationException alreadyThere) {
-            // fall through: someone claimed this key before us
+        DataIntegrityViolationException refused = null;
+        for (int attempt = 0; attempt < 2; attempt++) {     // twice: the row we lost to may have been rolled back
+            try {
+                tx.executeWithoutResult(s -> repository.saveAndFlush(new IdempotencyRecord(tenantId, key, fingerprint)));
+                return Claim.of(ClaimStatus.CLAIMED);
+            } catch (DataIntegrityViolationException e) {
+                refused = e;                                // usually: someone claimed this key before us
+            }
+            Claim existing = existingClaim(tenantId, key, fingerprint);
+            if (existing != null) {
+                return existing;
+            }
+            // Only now, so that a table with wider columns keeps working
+            requireFits("tenant", tenantId, MAX_TENANT, refused);
+            requireFits("idempotency key", key, MAX_KEY, refused);
         }
+        throw refused;
+    }
+
+    private static void requireFits(String field, String value, int max, RuntimeException cause) {
+        if (value != null && value.length() > max) {
+            throw new IllegalArgumentException("The " + field + " has " + value.length()
+                    + " characters; at most " + max + " can be stored", cause);
+        }
+    }
+
+    /** What the row of this key says, or null when there is no row. */
+    private Claim existingClaim(String tenantId, String key, String fingerprint) {
+        IdempotencyRecord.Key id = new IdempotencyRecord.Key(tenantId, key);
         return tx.execute(s -> {
             Optional<IdempotencyRecord> found = repository.findById(id);
             if (found.isEmpty()) {
-                return Claim.of(ClaimStatus.IN_PROGRESS);
+                return null;
             }
             IdempotencyRecord existing = found.get();
             if (!existing.getFingerprint().equals(fingerprint)) {

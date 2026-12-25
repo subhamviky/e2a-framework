@@ -28,7 +28,7 @@ from typing import Callable, List
 from .core import ClaimStatus, PhysicalOutcome
 
 __all__ = ['FakeClock', 'check_idempotency_store', 'check_transactional_store', 'check_lease',
-           'check_checkpoint_store', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
+           'check_checkpoint_store', 'check_checkpoint_repeat', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
            'check_transactional_outbox', 'check_conversation_store', 'check_all']
 
 VALUE = {'amount': '100.25', 'count': 3, 'ratio': 0.5, 'ok': True, 'none': None,
@@ -275,6 +275,31 @@ def check_checkpoint_store(make: Callable[[FakeClock], object], race: int = 8) -
         s.save(cp)
         results = _race(race, lambda i: s.decide(cid, 'APPROVED', f'user-{i}'))
         r.check(f'{race} concurrent decisions: exactly one wins', sum(1 for x in results if x) == 1)
+    return r.passed
+
+
+def check_checkpoint_repeat(make: Callable[[FakeClock], object], race: int = 8) -> List[str]:
+    """v1.23.0 (E2A-013): save() creates and never replaces, for a store that declares save_if_absent."""
+    r = _Run('checkpoint store, repeated save')
+    s = make(FakeClock())
+    r.check('the store declares save_if_absent', getattr(s, 'save_if_absent', False) is True)
+
+    def checkpoint(state):
+        return {'checkpoint_id': cid, 'tenant_id': 't1', 'status': 'PENDING', 'step': 'approve', 'state': state,
+                'idempotency_key': 'req-1', 'correlation_id': 'c-1', 'requested_by': 'agent', 'created_at': 1.5}
+    cid = _key('cp')
+    r.check('the first save stores', s.save(checkpoint({'n': 1}), tenant_id='t1') is True)
+    again = s.save(checkpoint({'n': 2}), tenant_id='t1')
+    r.check('a second save changes nothing', again is False and s.load(cid, tenant_id='t1')['state'] == {'n': 1})
+    s.decide(cid, 'REJECTED', 'alice', tenant_id='t1')
+    again = s.save(checkpoint({'n': 3}), tenant_id='t1')
+    r.check('a decided checkpoint does not become pending again',
+            again is False and s.load(cid, tenant_id='t1')['status'] == 'REJECTED')
+    if race >= 2:
+        cid = _key('cp')
+        results = _race(race, lambda i: s.save(checkpoint({'n': i}), tenant_id='t1'))
+        r.check(f'{race} concurrent saves: exactly one stores', sorted(map(str, results)) == ['False'] * (race - 1) + ['True'],
+                str(results))
     return r.passed
 
 

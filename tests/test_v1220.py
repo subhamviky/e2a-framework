@@ -220,7 +220,7 @@ def test_e2a_066_a_posting_tool_is_not_offered_unless_the_server_authorizes_it()
     for kind, shown, runs in ((Server, 0, False), (Allowing, 1, True)):
         ledger, server = Ledger(), kind()
         server.wrap_api_as_tool(ledger, 'post', 'Post', SCHEMA)
-        assert len(server.serve({'id': 1, 'method': 'tools/list'}, {})['result']) == shown
+        assert len(server.serve({'id': 1, 'method': 'tools/list'}, {})['result']['tools']) == shown
         for lacking in ('tenant_id', 'idempotency_key', 'caller'):
             assert call(server, {'amount': '5'}, **{k: v for k, v in who.items() if k != lacking})['isError']
         assert ledger.keys == []

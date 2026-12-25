@@ -81,6 +81,7 @@ config = {'idempotency_store': store}                         # what BaseWorkflo
 - **The table:** any table whose partition and sort keys are strings, by default `pk` / `sk` (`partition_key=`, `sort_key=`).
   - E2A's items live under their own partitions: `E2A#IDEM#<tenant>#<key>`, `E2A#ROW#<collection>#<key>`, `E2A#LEASE#<key>` and `E2A#CKPT#<id>`. The prefix is `prefix=`.
   - There is one partition per key, so E2A never makes a hot partition.
+- **The account:** the adapter uses the credentials, region, endpoint and settings of the `Table` you pass, also from an assumed role, whose credentials keep refreshing (since 1.15.0; before, the default credentials).
 - **Atomicity:** every state change is one write with a condition expression.
   - Only `ConditionalCheckFailedException` means "another writer got there first".
   - Any other error (throttling, access, a missing table) is raised.

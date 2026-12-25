@@ -261,7 +261,12 @@ class CapabilityReadUnavailable(Exception):
 
 
 class CapabilityReadTool:
-    """One logical capability exposed through the existing ReadAccess boundary."""
+    """One logical capability exposed through the existing ReadAccess boundary.
+
+    With a budget, a call reserves one tool call and holds its concurrency slot while the handler
+    runs. Pass reserve_leaf=False (v1.23.0, E2A-025) when the handler reserves its own model and
+    tool calls from the same budget: then only those are counted and hold a slot, while this
+    reservation still checks the deadline, the depth and the binding's cost_micros."""
 
     material = False
     record_payload = False
@@ -270,7 +275,8 @@ class CapabilityReadTool:
                  identity: Identity, granted_implementations: set[str] | frozenset[str],
                  features: Iterable[str] = (), region: str | None = None,
                  pinned_implementation: str | None = None, healthy: Callable | None = None,
-                 max_attempts: int = 1, budget: TurnBudget | None = None, depth: int = 1):
+                 max_attempts: int = 1, budget: TurnBudget | None = None, depth: int = 1,
+                 reserve_leaf: bool = True):
         if not isinstance(identity, Identity) or not all(
             type(value) is str and value.strip() for value in (identity.tenant_id, identity.subject)
         ):
@@ -285,6 +291,8 @@ class CapabilityReadTool:
             raise ValueError("expected a trusted health predicate")
         if budget is not None and not isinstance(budget, TurnBudget):
             raise ValueError("expected an E2A turn budget")
+        if type(reserve_leaf) is not bool:
+            raise ValueError("reserve_leaf is True or False")
 
         self._spec = registry.get(capability_id, version)
         if self._spec.risk == "material":
@@ -292,6 +300,7 @@ class CapabilityReadTool:
         self._identity = Identity(identity.tenant_id, identity.subject, list(identity.roles), identity.issuer)
         self._healthy, self._max_attempts = healthy, max_attempts
         self._budget, self._depth = budget, depth
+        self._reservation = "tool" if reserve_leaf else "dispatch"
         available_features = frozenset(features)
         self._candidates = tuple(
             binding for binding in self._spec.implementations
@@ -383,7 +392,7 @@ class CapabilityReadTool:
                         if budget is not None and binding.cost_micros is None:
                             raise BudgetExceeded("missing capability cost bound")
                         reservation = (nullcontext() if budget is None else
-                                       budget.reserve("tool", depth=depth, cost_micros=binding.cost_micros))
+                                       budget.reserve(self._reservation, depth=depth, cost_micros=binding.cost_micros))
                         with reservation:
                             deadline.check("capability dispatch")
                             attempts += 1

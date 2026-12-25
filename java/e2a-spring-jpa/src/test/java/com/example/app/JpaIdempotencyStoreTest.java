@@ -111,6 +111,24 @@ class JpaIdempotencyStoreTest {
         assertEquals(IdempotencyStore.RESULT_NOT_STORED, store.claim("t", "long", "f").stored().body());
     }
 
+    /** E2A-058: this was answered IN_PROGRESS on the first try, and again on every other one. */
+    @Test
+    void aKeyOrTenantThatCannotBeStoredIsAClearError() {
+        assertEquals(ClaimStatus.CLAIMED, store.claim("t".repeat(40), "k".repeat(100), "f").status());
+        IllegalArgumentException key = assertThrows(IllegalArgumentException.class,
+                () -> store.claim("t", "k".repeat(101), "f"));
+        assertTrue(key.getMessage().contains("idempotency key has 101 characters"), key.getMessage());
+        IllegalArgumentException tenant = assertThrows(IllegalArgumentException.class,
+                () -> store.claim("t".repeat(41), "k", "f"));
+        assertTrue(tenant.getMessage().contains("tenant has 41 characters"), tenant.getMessage());
+    }
+
+    @Test
+    void anotherRefusalOfTheDatabaseIsNotReportedAsInProgress() {
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> store.claim("t", "bad-fingerprint", "f".repeat(65)));
+    }
+
     private long winners(String key) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(12);
         CountDownLatch go = new CountDownLatch(1);

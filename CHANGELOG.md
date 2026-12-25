@@ -2,6 +2,52 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.23.0 • What was not done is not reported as done
+
+`e2a-framework` 1.23.0, `e2a-adapters` 1.15.0 and e2a-java 1.23.0. **Some defaults change. Read "To upgrade" first.**
+
+**Release gate and AI-DLC**
+
+- **A project without evaluation or attack cases does not pass the release gate (E2A-015, #92). Behaviour change.** Without `evals/golden.json` or `evals/redteam.json` the status is `INCOMPLETE`, the exit code is 1, nothing is deployed, and `rag_eval_score` is empty. A new project that has no cases yet opts out with `release_gate_allow_missing_evals` (`E2A_RELEASE_GATE_ALLOW_MISSING_EVALS=true`, or `--allow-missing-evals`).
+- **AI-DLC builds nothing without a static pipeline that checks the project (E2A-016, #93). Behaviour change.** The security, test and structure checks of `AIDLCStaticPipeline` returned True without doing anything. They now have to be implemented; otherwise the build is `REJECTED_INVALID` before it starts.
+- **The default clean-up says what it did not do (E2A-017, #94).** It reported `scaffold_deleted` and `git_branch_reverted` without deleting anything. Now it reports `..._not_implemented`, and an orphaned base class is not marked as deleted.
+- **A build that can never pass is not sent again (E2A-062, #134).** `retryable` is `False` when G2C or P0 answers `critic_threshold_not_met`, `failed_final`, `conflict` or `recovery_required`. A corrected request can still build.
+
+**Approvals and tools**
+
+- **One approval task per request (E2A-013, #91).** The same request, sent again while it waits, gets the same `checkpoint_id`, also when both arrive together. After a decision, a new pause is a new task. The same holds for CQRS commands. `BaseCheckpointStore.save()` now creates and never replaces, and returns whether it stored. A store of your own declares this with `save_if_absent = True`; until then it works as before. The new check is `e2a.port_contract.check_checkpoint_repeat`.
+- **A material tool is sent once (E2A-024, #100). Behaviour change.** After a timeout it was sent up to three more times with the same key. Set `honours_idempotency_key = True` on a tool whose receiving system recognises a repeated key, and it is retried as before.
+- **An open circuit refuses new work (E2A-008, #88).** `CapacityStage` never saw it.
+- **The MCP server speaks the protocol's own form (E2A-018, #95). Behaviour change.** `tools/list` returns `{"tools": [...]}`, not a bare list. `initialize`, `ping` and notifications are answered, so a standard client can connect. For a notification, `serve()` returns `{}`: send 202 without a body.
+- **A capability handler can reserve its own calls (E2A-025, #70).** `CapabilityReadTool(..., reserve_leaf=False)` takes no concurrency slot and counts no tool call; it still checks deadline, depth and cost.
+
+**Settings and data**
+
+- **A misspelled key in a profile is named when the profile is loaded (E2A-020, #97).** It is a warning, not an error. Register your own keys first.
+- **Retrieval without an embedding model fails clearly (E2A-022, #98). Behaviour change.** The question became the vector `[0.0]`. Now there is no vector: an index that declares `keyword_search = True` is searched by keyword, and any other raises a `ValueError` that names `embedding_model`.
+- **Email addresses in model output can be masked (E2A-021).** Set `dlp_mask_email` (`E2A_DLP_MASK_EMAIL=true`). It is off by default, because an address is often what the user asked for.
+- **`PagedIndex.append` ends (E2A-023, #99).** It gives up after `max_attempts` (100) or at an optional `deadline`, with a `ConcurrencyConflict`.
+- **A DynamoDB table is used with its own credentials (E2A-049, adapters). Behaviour change.** The adapters took only the region and the endpoint from the boto3 `Table`, and used the default credentials. A table of another account or role was therefore not the one that was used.
+
+**Java**
+
+- **A key that is too long is named (E2A-058, #132).** A key over 100 characters, or a tenant over 40, was answered "still in progress" each time. The store now throws an `IllegalArgumentException`, and CQRS answers 400.
+- **A command needs a tenant and a key (E2A-059, #133). Behaviour change.** Commands without them shared one key. They are now refused with 400. A query needs a tenant.
+- **The default cache key keeps tenants apart (E2A-060). Behaviour change.** It now holds the query service, the tenant and the id, so that a colon in a name cannot mix them up. Entries of an older version are not found and are loaded again.
+
+**To upgrade:**
+
+1. Add evaluation and attack cases, or set `release_gate_allow_missing_evals` for a project that has none yet.
+2. AI-DLC: pass `config['static_pipeline']` with its three checks, and implement the deletions in your `AIDLCSagaCompensator`.
+3. Set `honours_idempotency_key = True` on each posting tool whose target recognises repeated keys.
+4. Set `embedding_model`, or `keyword_search = True` on an index that searches by keyword.
+5. DynamoDB: if you pass a `Table` from an own session, check that its role may read and write the table. Items that went to the default account before are not moved.
+6. Checkpoint stores of your own: make `save()` create-if-absent, then declare `save_if_absent = True`.
+7. MCP: read `result['tools']`.
+8. Java: if your code builds the cache key itself to remove an entry, call `generateCacheKey` instead.
+
+Tests: `tests/test_v1230.py`, `adapters/tests/test_v1150.py`, `TenantAndKeyTest` and `JpaIdempotencyStoreTest`, with a test for each issue.
+
 ## v1.22.0 • No silent approvals, redirects or losses
 
 Python only: `e2a-framework` 1.22.0 and `e2a-adapters` 1.14.0. e2a-java stays 1.21.0. **Most points change behaviour. Read "To upgrade" first.**

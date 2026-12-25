@@ -329,6 +329,7 @@ class CasCheckpointStore(BaseCheckpointStore):
     """A paused workflow's checkpoint as JSON, with its status beside it, so that decide() is
     one replace-if-unchanged (PENDING -> APPROVED | REJECTED)."""
     capabilities = frozenset({'checkpoint_store'})
+    save_if_absent = True
 
     def __init__(self, backend: CasBackend, clock: Callable[[], float] = time.time,
                  ttl_seconds: Optional[int] = None):
@@ -341,14 +342,12 @@ class CasCheckpointStore(BaseCheckpointStore):
     def _ttl_at(self):
         return (self.clock() + self.ttl_seconds) if self.ttl_seconds else None
 
-    def save(self, checkpoint, config=None, **kw):
+    def save(self, checkpoint, config=None, **kw) -> bool:
+        """Create if absent; False when the id exists (v1.15.0, E2A-013)."""
         k, b = self._k(checkpoint['checkpoint_id']), self.backend
         doc = {'data': b.dump(checkpoint), 'status': checkpoint.get('status', 'PENDING'),
                'tenant_id': checkpoint.get('tenant_id') or '-'}
-        for _ in range(_MAX_ATTEMPTS):
-            if _write(b, k, b.get(k), doc, self._ttl_at()):
-                return
-        raise _exhausted(f"save of checkpoint {checkpoint['checkpoint_id']!r}")
+        return _write(b, k, None, doc, self._ttl_at())
 
     def load(self, checkpoint_id, config=None, **kw):
         current = self.backend.get(self._k(checkpoint_id))

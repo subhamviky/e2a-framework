@@ -69,7 +69,7 @@ confidence. The router normalizes those resolved decisions before dispatch.
 Dispatch independently refuses unscored or low-scoring decisions for configured
 routes. Rule-only routers may omit the threshold.
 
-Share one `TurnBudget(config, deadline=ctx.deadline)` across planning, tool use and evaluated synthesis. Before each call use `with budget.reserve('model', depth=1, tokens=512, cost_micros=2500) as deadline` and propagate the yielded deadline. The caller supplies the actual nesting depth and conservative input-plus-output and price ceilings. Reject missing bounds. Use zero cost only for known free calls. Reservations remain charged on cancellation and failure. Report actual usage separately. Do not hold a model permit around another model call. E2A retains ownership of transport retries and admission.
+Share one `TurnBudget(config, deadline=ctx.deadline)` across planning, tool use and evaluated synthesis. Before each call use `with budget.reserve('model', depth=1, tokens=512, cost_micros=2500) as deadline` and propagate the yielded deadline. The caller supplies the actual nesting depth and conservative input-plus-output and price ceilings. Reject missing bounds. Use zero cost only for known free calls. Reservations remain charged on cancellation and failure. A `'dispatch'` reservation (v1.23.0) is for an outer call whose handler reserves its own calls: it checks deadline, depth, tokens and cost, but counts no call and takes no slot. Report actual usage separately. Do not hold a model permit around another model call. E2A retains ownership of transport retries and admission.
 
 | Config key | Default per turn |
 |---|---:|

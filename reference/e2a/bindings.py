@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Union
 
 from .capabilities import CapabilityError, capabilities_of, missing
-from .config import E2A_CONFIG, resolve_config
+from .config import E2A_CONFIG, resolve_config, unknown_config_keys
 
 _log = logging.getLogger('e2a.bindings')
 
@@ -249,8 +249,23 @@ class Bindings:
         self.profile, self._factories = profile, factories
         overrides = dict(overrides or {})
         self._built: Dict[str, Any] = {k: v for k, v in overrides.items() if k in SEAMS}
-        self.warnings: List[str] = []
         self._overrides = {k: v for k, v in overrides.items() if k not in SEAMS}
+        self.warnings: List[str] = self.__unknown_keys()
+        for w in self.warnings:
+            _log.warning('profile %s: %s', self.profile.name, w)
+
+    def __unknown_keys(self) -> List[str]:
+        """v1.23.0 (E2A-020): config keys of the profile that E2A does not know, so their value has no
+        effect. A project registers its own keys (register_config_key) before it loads the profile;
+        verify() looks again. A provider package registers its keys when it is imported."""
+        for target in self._factories.values():
+            if isinstance(target, str) and _bindable(target.split(':')[0]):
+                try:
+                    importlib.import_module(target.split('.')[0].split(':')[0])
+                except ImportError:                      # reported when the seam is built
+                    pass
+        return [f'config key {k!r} is not registered, so it has no effect (a typing error?)'
+                for k in unknown_config_keys(self.profile.config)]
 
     def _layers(self) -> Dict[str, Any]:
         """What a bound object is constructed with: the overrides as the config layer and the
@@ -333,6 +348,7 @@ class Bindings:
                           for k in self.profile.literal_secrets]
         for w in self.warnings:
             _log.warning('profile %s: %s', self.profile.name, w)
+        self.warnings = self.__unknown_keys() + self.warnings        # logged when the profile was loaded
         if 'embedding_model' in self.bound() and 'vector_index' in self.bound():
             from .rag import check_dimensions
             check_dimensions(self.get('embedding_model'), self.get('vector_index'))

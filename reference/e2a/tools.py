@@ -37,6 +37,9 @@ class BaseToolService(ABC, _PropagationMixin):
     # v1.2: True for a tool with a material effect (reachable only through io_modify,
     # always with an idempotency key); False for a read (io_read, retried freely).
     material: bool = False
+    # v1.23.0 (E2A-024): True when the receiving system recognises a repeated idempotency key and does
+    # not post twice. Only then is a material call sent again after a failure (`retries`).
+    honours_idempotency_key: bool = False
  
     async def execute(self, payload: Dict[str, Any],
                        config: Dict[str, Any] = None, tenant_id: str = None,
@@ -107,7 +110,9 @@ class BaseToolService(ABC, _PropagationMixin):
         deadline = Deadline.coerce(kwargs.get('deadline'))
         # A call is replay-safe only with an idempotency key (or an explicit
         # safe_to_retry for reads); only then may a timeout be retried.
-        replay_safe = bool(kwargs.get('idempotency_key')) or bool(kwargs.get('safe_to_retry'))
+        # v1.23.0 (E2A-024): with a material effect the key helps only if the target recognises it.
+        replay_safe = (bool(kwargs.get('idempotency_key')) or bool(kwargs.get('safe_to_retry'))) and (
+            not self.material or self.honours_idempotency_key)
 
         async def attempt():
             t = deadline.bound(timeout) if deadline else timeout
@@ -200,8 +205,9 @@ class MCPToolService(BaseToolService):
 # ==================================================
  
 class BaseMCPServer(ABC, _PropagationMixin):
-    """Turns wrapped BaseToolService instances into a spec-compliant
-    MCP server: tools/list + tools/call over JSON-RPC."""
+    """Turns wrapped BaseToolService instances into an MCP server over JSON-RPC: initialize,
+    ping, tools/list and tools/call. The host owns the HTTP side: it answers 202 without a body
+    when serve() returns {} (a notification has no answer)."""
  
     server_name: str = 'e2a-mcp-server'
  
@@ -246,8 +252,7 @@ class BaseMCPServer(ABC, _PropagationMixin):
         fmt 'mcp': {server, protocol_version, tools: [{name, description, inputSchema}]};
         fmt 'declarations': E2A's canonical tool declarations {server, tools: [{name,
         description, parameters}]}, which every provider adapter maps to its own wire."""
-        server = self.server_name if self.server_name and self.server_name != 'e2a-mcp-server' \
-            else resolve_config('mcp_server_name', config, kwargs)
+        server = self.__public_name(config, kwargs)
         tools = self._list_tools(config, **kwargs)
         if fmt == 'mcp':
             return {'server': server, 'protocol_version': resolve_config('mcp_protocol_version', config, kwargs),
@@ -307,11 +312,24 @@ class BaseMCPServer(ABC, _PropagationMixin):
                 'isError': False}
  
     # PRIVATE — framework-owned JSON-RPC envelope handling
+    def __public_name(self, config, kwargs) -> str:
+        return self.server_name if self.server_name and self.server_name != 'e2a-mcp-server' \
+            else resolve_config('mcp_server_name', config, kwargs)
+
     def __dispatch_jsonrpc(self, request, config=None, **kwargs):
         method = request.get('method')
         req_id = request.get('id')
-        if method == 'tools/list':
-            result = self._list_tools(config, **kwargs)
+        if method == 'initialize':              # v1.23.0 (E2A-018): the handshake of a standard client
+            from . import __version__
+            result = {'protocolVersion': resolve_config('mcp_protocol_version', config, kwargs),
+                      'capabilities': {'tools': {}},
+                      'serverInfo': {'name': self.__public_name(config, kwargs), 'version': __version__}}
+        elif method == 'ping':
+            result = {}
+        elif str(method).startswith('notifications/') and 'id' not in request:
+            return {}
+        elif method == 'tools/list':
+            result = {'tools': self._list_tools(config, **kwargs)}
         elif method == 'tools/call':
             params = request.get('params', {})
             result = self._call_tool(
