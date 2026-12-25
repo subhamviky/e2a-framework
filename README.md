@@ -2,7 +2,7 @@
 
 <!-- e2a-docs-link -->
 
-**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Quickstart](https://subhamviky.github.io/e2a-docs/core/quickstart/) · [E2A Core](https://subhamviky.github.io/e2a-docs/core/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [PDF manuals](https://github.com/subhamviky/e2a-docs/tree/main/pdf)
+**Documentation:** [Enterprise-to-Agentic (E2A) Framework: Guides and API Reference](https://subhamviky.github.io/e2a-docs/) · [Quickstart](https://subhamviky.github.io/e2a-docs/core/quickstart/) · [E2A Core](https://subhamviky.github.io/e2a-docs/core/) · [E2A CQRS](https://subhamviky.github.io/e2a-docs/cqrs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [PDF manuals](https://github.com/subhamviky/e2a-docs/tree/main/pdf)
 
 <!-- /e2a-docs-link -->
 
