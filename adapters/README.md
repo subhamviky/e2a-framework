@@ -38,7 +38,7 @@ Clients are created on first use, so a profile binds and verifies without creden
 | AWS DynamoDB | `e2a-adapters[aws]` | `DynamoDBIdempotencyStore`, `DynamoDBTransactionalStore`, `DynamoDBLease`, `DynamoDBCheckpointStore` |
 | GCP Firestore (since 1.5.0) | `e2a-adapters[gcp]` | `FirestoreIdempotencyStore`, `FirestoreTransactionalStore`, `FirestoreLease`, `FirestoreCheckpointStore` |
 | Azure Cosmos DB, NoSQL API (since 1.5.0) | `e2a-adapters[azure]` | `CosmosIdempotencyStore`, `CosmosTransactionalStore`, `CosmosLease`, `CosmosCheckpointStore` |
-| Amazon SQS / SNS (since 1.7.0) | `e2a-adapters[aws]` | `SQSBroker`: queues, SNS topics, a `<queue>-dlq` dead-letter queue |
+| Amazon SQS / SNS (since 1.7.0) | `e2a-adapters[aws]` | `SQSBroker`: queues, SNS topics, a `<queue>-dlq` dead-letter queue; [FIFO queues](#sqs-fifo-queues) since 1.16.0 |
 | Google Pub/Sub (since 1.7.0) | `e2a-adapters[gcp]` | `PubSubBroker`: topics and subscriptions, a `<subscription>-dlq` topic and subscription |
 | Azure Service Bus (since 1.7.0) | `e2a-adapters[azure]` | `ServiceBusBroker`: queues, topic subscriptions, the native dead-letter subqueue |
 | Secret stores (since 1.7.0) | per cloud | `SecretsManagerCredentialProvider`, `SecretManagerCredentialProvider`, `KeyVaultCredentialProvider`: tool auth headers from `secret_headers` |
@@ -52,18 +52,18 @@ Firestore and Cosmos DB share one implementation of the ports, `e2a_adapters.cas
 
 ## Install
 
-Install the core and adapter source from the same verified E2A Git tag. For v1.21.0, the core package is 1.21.0 and the adapter package is 1.13.1. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
+Install the core and adapter source from the same verified E2A Git tag. For v1.24.0, the core package is 1.24.0 and the adapter package is 1.16.0. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
 
 ```bash
-pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.18.0" \
-            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.18.0#subdirectory=adapters"
+pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0" \
+            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0#subdirectory=adapters"
 ```
 
 Poetry:
 
 ```toml
-"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.18.0" }
-"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.18.0", subdirectory = "adapters", extras = ["aws"] }
+"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.24.0" }
+"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.24.0", subdirectory = "adapters", extras = ["aws"] }
 ```
 
 ## DynamoDB
@@ -79,7 +79,7 @@ config = {'idempotency_store': store}                         # what BaseWorkflo
 ```
 
 - **The table:** any table whose partition and sort keys are strings, by default `pk` / `sk` (`partition_key=`, `sort_key=`).
-  - E2A's items live under their own partitions: `E2A#IDEM#<tenant>#<key>`, `E2A#ROW#<collection>#<key>`, `E2A#LEASE#<key>` and `E2A#CKPT#<id>`. The prefix is `prefix=`.
+  - E2A's items live under their own partitions: `E2A#IDEM#<tenant>#<key>`, `E2A#ROW#<collection>#<key>`, `E2A#LEASE#<key>` and `E2A#CKPT#<id>`. The prefix is `prefix=`. [Names that contain `#`](#names-that-contain-) have their own form.
   - There is one partition per key, so E2A never makes a hot partition.
 - **The account:** the adapter uses the credentials, region, endpoint and settings of the `Table` you pass, also from an assumed role, whose credentials keep refreshing (since 1.15.0; before, the default credentials).
 - **Atomicity:** every state change is one write with a condition expression.
@@ -102,6 +102,36 @@ resource "aws_dynamodb_table" "app" {
   }
 }
 ```
+
+## SQS FIFO queues
+
+For a queue or topic whose name ends in `.fifo`, give the message group as an attribute (since 1.16.0):
+
+```python
+broker.publish('orders.fifo', body, {'tenant_id': 't1', 'idempotency_key': 'k1',
+                                     'message_group_id': 'order-7', 'message_deduplication_id': 'k1'})
+```
+
+- An outbox record can carry both in its `attributes`. `message_deduplication_id` may be left out when the queue deduplicates by content.
+- Without a group the message is refused with a `ValueError`. On a standard queue the group is optional and means fair treatment.
+- The dead letters of `orders.fifo` are in `orders-dlq.fifo`, in the group they came from. Create that queue too.
+- SNS topics are recognised in every AWS partition, such as `arn:aws-us-gov:sns:...`.
+
+## Names that contain `#`
+
+This holds for DynamoDB, Firestore and Cosmos DB, since 1.16.0. A stored key joins the tenant (or the table) and the key with `#`. For a tenant `acme#west` that text could be the same as another tenant's, so such names have a form of their own:
+
+| Name | Claim | Row |
+|---|---|---|
+| without `#` (unchanged) | `IDEM#<tenant>#<key>` | `ROW#<table>#<key>` |
+| with `#` | `IDEM2#<tenant>#<key>` | `ROW2#<table>#<key>`, the name with `%` as `%25` and `#` as `%23` |
+
+A record that an earlier version stored for a name with `#` cannot be told apart from another name's record. It is not shown and nothing runs again:
+
+- **Claims:** `claim()` answers `RECOVERY_REQUIRED` until the record expires. After checking what really happened, a reconciler takes over with `recover=True` when the old record was unknown, retryable, or in progress with an expired lease. A finished record is not taken over: move it.
+- **Rows:** every call raises `e2a_adapters.RecoveryRequired`.
+- **To move a record:** write it under the new key (on DynamoDB with the sort key `idem2` or `row2`) and delete the old one, or, if it belongs to the name without `#`, set its field `key_scope` to that name.
+- Do not run versions before and after 1.16.0 side by side if you have such names.
 
 ## Firestore
 

@@ -2,6 +2,40 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.24.0 • Every field is read, and a wrong number does not pass
+
+`e2a-framework` 1.24.0, `e2a-adapters` 1.16.0 and e2a-java 1.24.0. **Some checks are stricter. Read "To upgrade" first.**
+
+**Requests and tools**
+
+- **The firewall reads every text field (E2A-014). Behaviour change.** `FirewallStage` searched only the question for injected instructions. Now it searches every text of the state, nested ones too, such as an email body. Name exceptions with the new setting `trusted_fields`. Masking and `max_chars` still apply only to `fields`, so an IBAN in another field reaches the posting unchanged.
+- **Java: an agent that the tool policy does not name gets no tool (E2A-082). Behaviour change.** A misspelled name switched the limit off. Python has worked this way since v1.22.0.
+- **A missing hook is named before the model is called (E2A-079). Behaviour change.** An agent with a model step needs `_evaluate_output` and `_fallback`. Without one of them the run failed after the model was paid for, or only on the first low score. Agents without a model step need neither.
+
+**Evaluation**
+
+- **A required phrase counts as whole words (E2A-072). Behaviour change.** `contains` found `60.00` in `1060.00`. `exact` now tells `1.5%` from `1/5` and `+60` from `60`. A forbidden phrase is still found inside a longer word.
+- **New check `amounts` (E2A-072).** It compares numbers as decimals: `1,060.00` equals `1060.00`. The point is the decimal sign.
+- **A score of `NaN` never passes (E2A-074).** The release gate went on when the evaluation had measured nothing. It now fails and names `NaN`. The `grounded` check and `LLMOnlyAgent` had the same fault.
+- **`total_tokens` counts each model call once (E2A-075).** Calls outside a `BaseAgent` were missing, and in a workflow the running total was added at each step. `tokens_used` in `agent_run_complete` is now the agent's own number.
+
+**Stores and queues (adapters)**
+
+- **Two tenants never share a record (E2A-061). Behaviour change for names that contain `#`.** Such a tenant or table could get the stored result of another one. These names now have their own key form on DynamoDB, Firestore and Cosmos DB. All other keys stay the same. An old record of such a name is answered `RECOVERY_REQUIRED`; it is not shown, and nothing runs again. The new check is `e2a.port_contract.check_idempotency_tenants`.
+- **SQS FIFO queues and all AWS partitions (E2A-071).** Give `message_group_id`, and if needed `message_deduplication_id`, as attributes. The dead letters of `orders.fifo` are in `orders-dlq.fifo`. A topic address such as `arn:aws-us-gov:sns:...` is recognised.
+
+**To upgrade:**
+
+1. If a field may contain such sentences on purpose, for example a policy text of your own, name it in `FirewallStage(trusted_fields=[...])`. Text that an earlier step read, such as a document, is searched too.
+2. Java: list every agent that uses a tool in the tool policy. A generated service already does.
+3. Implement `_fallback` in every agent that calls a model.
+4. Run your evaluation cases once. A `contains` phrase that was only a part of a word or number (`refund` in `refunds`, `60.00` in `60.00EUR`) no longer counts. Use `amounts` for money.
+5. Do you have tenant or table names that contain `#`? Stop the old version before you start the new one, and read "Names that contain #" in `adapters/README.md`.
+6. An idempotency store of your own: run `check_idempotency_tenants` on it.
+7. With orchestration `v0.5.3` or managed providers `v0.5.0`, stay on core `v1.23.0` until they pin this one.
+
+Tests: `tests/test_v1240.py`, `adapters/tests/test_v1160.py` and `CoreContractTest`, with a test for each issue.
+
 ## v1.23.0 • What was not done is not reported as done
 
 `e2a-framework` 1.23.0, `e2a-adapters` 1.15.0 and e2a-java 1.23.0. **Some defaults change. Read "To upgrade" first.**
