@@ -1,7 +1,7 @@
 # E2A AI-DLC Profile
 
 <!-- e2a-docs-link -->
-**Documentation:** [E2A documentation website](https://subhamviky.github.io/e2a-docs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [Build manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Build_Manual.pdf)
+**Documentation:** [Enterprise-to-Agentic (E2A) Framework Documentation](https://subhamviky.github.io/e2a-docs/) · [Build a service (AI-DLC, P0, G2C, A2C)](https://subhamviky.github.io/e2a-docs/build/) · [Build manual (PDF)](https://github.com/subhamviky/e2a-docs/blob/main/pdf/E2A_Build_Manual.pdf)
 <!-- /e2a-docs-link -->
 
 ### High-Level and Low-Level Design
