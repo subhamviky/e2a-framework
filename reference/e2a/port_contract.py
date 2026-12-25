@@ -27,7 +27,7 @@ from typing import Callable, List
 
 from .core import ClaimStatus, PhysicalOutcome
 
-__all__ = ['FakeClock', 'check_idempotency_store', 'check_transactional_store', 'check_lease',
+__all__ = ['FakeClock', 'check_idempotency_store', 'check_idempotency_tenants', 'check_transactional_store', 'check_lease',
            'check_checkpoint_store', 'check_checkpoint_repeat', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
            'check_transactional_outbox', 'check_conversation_store', 'check_all']
 
@@ -162,6 +162,28 @@ def check_idempotency_store(make: Callable[[FakeClock], object], race: int = 8) 
         r.check(f'{race} concurrent claims of one key: exactly one CLAIMED',
                 sum(1 for x in results if x.status == ClaimStatus.CLAIMED) == 1,
                 str([x.status.value for x in results]))
+    return r.passed
+
+
+def check_idempotency_tenants(make: Callable[[FakeClock], object]) -> List[str]:
+    """v1.24.0 (E2A-061): two (tenant, key) pairs never share a record, also when joining their parts with a
+    separator gives the same text."""
+    r = _Run('idempotency store, tenants')
+    s = make(FakeClock())
+    for sep in ('#', ':', '/', '|', '%23'):
+        a, b = _key('acme'), _key('order')
+        # either tenant may come first
+        for first, second in ((a, f'west{sep}{b}'), (f'{a}{sep}west', b)), ((f'{a}{sep}east', b), (a, f'east{sep}{b}')):
+            one = s.claim(first[1], tenant_id=first[0])
+            s.complete(first[1], {'of': first[0]}, tenant_id=first[0], owner=one.owner)
+            two = s.claim(second[1], tenant_id=second[0])
+            r.check(f'tenant {first[0]!r} with key {first[1]!r} and tenant {second[0]!r} with key {second[1]!r} are '
+                    'both CLAIMED', (one.status, two.status) == (ClaimStatus.CLAIMED, ClaimStatus.CLAIMED), str(two))
+            s.complete(second[1], {'of': second[0]}, tenant_id=second[0], owner=two.owner)
+            for tenant, key in (first, second):
+                again = s.claim(key, tenant_id=tenant)
+                r.check(f'tenant {tenant!r} gets its own result', again.status == ClaimStatus.REPLAY
+                        and again.result == {'of': tenant}, str(again))
     return r.passed
 
 

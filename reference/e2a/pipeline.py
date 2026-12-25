@@ -115,7 +115,9 @@ class BasePipeline(ABC, _PropagationMixin):
             rag_score = self._run_rag_eval(config, **kwargs)
             unchecked = ['ragas_gate'] if rag_score == NOT_CONFIGURED else []
             report['rag_eval_score'] = None if unchecked else rag_score
-            if not unchecked and rag_score < min_faithfulness:
+            if not unchecked and rag_score != rag_score:       # NaN: the evaluation measured nothing (E2A-074)
+                raise ValueError(f'RAGAS gate failed: the score is NaN, so nothing was measured; threshold {min_faithfulness}.')
+            if not unchecked and not rag_score >= min_faithfulness:
                 raise ValueError(f'RAGAS gate failed: {rag_score} below threshold {min_faithfulness}.')
             report['stages']['ragas_gate'] = NOT_CONFIGURED if unchecked else 'PASSED'
             if not unchecked:

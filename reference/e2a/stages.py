@@ -10,8 +10,8 @@ import contextlib
 import re
 import threading
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
+from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Pattern, Sequence, Tuple
 
 from .config import resolve_config
 from .core import DehydrationInterrupt, NFRViolationError
@@ -181,25 +181,95 @@ def redact_text(text: str, rules: Sequence[Redaction]) -> Tuple[str, List[str]]:
     return text, found
 
 
+# Single words by nature: who asks, which request it is, how it stands. One with spaces is checked as text
+_IDENTIFIERS = frozenset({'tenant_id', 'user_id', 'requested_by', 'approved_by', 'correlation_id', 'idempotency_key',
+                          'checkpoint_id', 'trace_context', 'status', 'idempotency_status', 'evaluation', 'outcome'})
+# The framework's records of the run: no prompt and no tool is built from them
+_RUN_RECORDS = frozenset({'trajectory', 'steps', 'message_log', 'failed_keys', 'failure', 'refusal', 'model_refusal',
+                          'eval_outcome', 'redactions'})
+
+
+def _children(value: Any) -> Optional[Mapping]:
+    """The named fields of a mapping, a dataclass or a pydantic model; None for anything else."""
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, type):
+        return None
+    names = [f.name for f in dataclass_fields(value)] if is_dataclass(value) else getattr(type(value), 'model_fields', None)
+    return {name: getattr(value, name, None) for name in names} if isinstance(names, (list, dict)) else None
+
+
 class FirewallStage(IngressStage):
-    """Semantic firewall on the given state fields: refuses prompt-injection patterns and
-    over-long input, and masks sensitive data before any prompt is built."""
+    """Semantic firewall: refuses prompt-injection patterns, and masks sensitive data and refuses over-long
+    input before any prompt is built.
+
+    v1.24.0 (E2A-014): the injection patterns are searched in EVERY text of the state, nested ones too
+    (an email body, a line of an order), because any of them can reach a prompt or a tool. Masking and
+    `max_chars` change or limit business data, so they still apply only to `fields`.
+
+    trusted_fields  fields whose text may contain such a sentence, for example a policy document of your
+                    own: ('policy_text', 'mail.signature'). A dot goes one level down (through lists too);
+                    everything below a trusted field is trusted.
+
+    Not searched: the framework's records of the run (trajectory, steps, eval_outcome, ...), identifiers
+    and field names without spaces, and the `response` and `errors` of an earlier agent of the same run."""
     name = 'firewall'
 
     def __init__(self, injection_patterns: Iterable[str] = (), redactions: Sequence[Redaction] = (),
-                 fields: Sequence[str] = ('query',), max_chars: Optional[int] = None) -> None:
+                 fields: Sequence[str] = ('query',), max_chars: Optional[int] = None,
+                 trusted_fields: Iterable[str] = ()) -> None:
+        if isinstance(trusted_fields, str):
+            raise TypeError("trusted_fields is a list of field names, for example ['policy_text']")
         self.patterns = [re.compile(p, re.I) for p in injection_patterns]
         self.redactions, self.fields, self.max_chars = list(redactions), tuple(fields), max_chars
+        self.trusted_fields = tuple(trusted_fields)
+        self._trusted = {tuple(name.split('.')) for name in self.trusted_fields}
+
+    def _injected(self, state, ctx, messages) -> Optional[str]:
+        """The path of the first text that matches an injection pattern."""
+        if not self.patterns:
+            return None
+        skipped = _RUN_RECORDS
+        if any(entry.get('event') == 'agent_run_complete' for entry in messages or ()) or (
+                getattr(ctx, 'trace', None) or {}).get('resumed_from'):
+            skipped = _RUN_RECORDS | {'response', 'errors'}      # an agent of this run wrote them
+        todo, seen = [((), state)], set()
+        while todo:
+            path, value = todo.pop()
+            if path in self._trusted or (len(path) == 1 and path[0] in skipped):
+                continue
+            if isinstance(value, str):
+                identifier = path[0] in _IDENTIFIERS and not re.search(r'\s', value)
+                if not identifier and any(p.search(value) for p in self.patterns):
+                    return '.'.join(path)
+                continue
+            if id(value) in seen:                        # a state may hold a loop
+                continue
+            children = _children(value)
+            if children is not None:
+                seen.add(id(value))
+                names = [name for name in children if isinstance(name, str) and re.search(r'\s', name)]
+                if any(p.search(name) for name in names for p in self.patterns):
+                    return '.'.join(path + ('(field name)',))
+                todo.extend((path + (str(name),), item) for name, item in reversed(list(children.items())))
+            elif isinstance(value, (list, tuple, set, frozenset)):
+                seen.add(id(value))
+                todo.extend((path, item) for item in reversed(list(value)))
+        return None
 
     def check(self, state, ctx, messages):
         for field in self.fields:
             value = state.get(field)
+            if isinstance(value, str) and self.max_chars and len(value) > self.max_chars:
+                raise FirewallRefusal(f'{field} longer than {self.max_chars} characters', self.name)
+        found_in = self._injected(state, ctx, messages)
+        if found_in is not None:
+            raise FirewallRefusal('request refused by the semantic firewall (prompt injection) in field '
+                                  f'{found_in[:80]!r}', self.name)
+        for field in self.fields:
+            value = state.get(field)
             if not isinstance(value, str):
                 continue
-            if self.max_chars and len(value) > self.max_chars:
-                raise FirewallRefusal(f'{field} longer than {self.max_chars} characters', self.name)
-            if any(p.search(value) for p in self.patterns):
-                raise FirewallRefusal('request refused by the semantic firewall (prompt injection)', self.name)
             state[field], found = redact_text(value, self.redactions)
             if found:
                 state['redactions'] = sorted(set(state.get('redactions', [])) | set(found))

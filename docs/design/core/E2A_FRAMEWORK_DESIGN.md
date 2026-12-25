@@ -686,7 +686,7 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `_apply_policy` | default | `state, ctx` | Agent-specific policy (no-op by default); runs after the `decide` stages. |
 | `_build_messages` | hook | `state, ctx, messages` | The prompt; `None` means no model step (a deterministic agent). |
 | `_evaluate_output` | hook (model step only) | `response, state, ctx, messages` | Confidence in [0, 1]; below `min_confidence` → `_fallback`; records `state['evaluation']`. |
-| `_fallback` | hook (model step only) | `state, ctx, messages` | Degraded response; nothing material follows. |
+| `_fallback` | hook (model step only) | `state, ctx, messages` | Degraded response; nothing material follows. Without it or `_evaluate_output` the model is not called (v1.24.0). |
 | `_act` | default | `state, ctx, io_modify, messages, failed_keys` | Material effects; only after an accepted evaluation and never after the deadline; returns the typed results. |
 | `_confirm` | default | `state, ctx, io_read, outcomes, messages` | Sets `state['outcome']`: `UNKNOWN` › `NOT_COMMITTED` › `COMMITTED`; no outcomes, no verdict. |
 | `_handle_error` | default | `error, state, ctx, messages, failed_keys` | Records `state['errors']`; the run does not raise. |
@@ -852,7 +852,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `CapacityStage(limiter=InflightLimiter(n), breakers=…)` | screen | `CapacityRefusal` (`NFRViolationError`) |
 | `TokenBudgetStage()` — reads `ctx.setting('max_token_budget')` | screen | `TokenBudgetRefusal` (`ValueError`) |
 | `SandboxStage()` | screen | `SandboxRefusal` (`PermissionError`) |
-| `FirewallStage(injection_patterns, redactions, max_length, fields)` | screen | `FirewallRefusal` (`PermissionError`) |
+| `FirewallStage(injection_patterns, redactions, fields, max_chars, trusted_fields)`: injection patterns in every text of the state, nested too, except `trusted_fields` (v1.24.0); masking and length only in `fields` (default `query`) | screen | `FirewallRefusal` (`PermissionError`) |
 | `ApprovalStage(required=…)` | decide | `ApprovalRequired` (a `DehydrationInterrupt`): the step pauses |
 | `RedactionStage(redactions, fields)` | egress | — (masks the response) |
 
@@ -865,7 +865,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
 | `record_telemetry` | entry | `(message_log, correlation_id, config=None, **kw)` | Enrich entries (`correlation_id`, `tenant_id`, `host_epoch_ms`, `framework_version`); derive `total_tokens`, `error_count`; call the three hooks; on failure log locally. Never raises. |
-| `__extract_metrics` | template | `(enriched_logs) → dict` | Sum `tokens_used`, count `ERROR`s. |
+| `__extract_metrics` | template | `(enriched_logs) → dict` | Count each model call's tokens once (the model service's `llm_tokens_used` or the agent's `tokens_used`, v1.24.0) and the `ERROR`s. |
 | `_ship_logs` / `_emit_metrics` / `_export_traces` | hook | `(…, config, **kw)` | Sink, metrics backend, trace export (forward W3C `traceparent`). |
 | `_emit_counter` / `_emit_histogram` / `_emit_gauge` | default | `(name, value, dimensions, config, **kw)` | Typed OTel-style emitters; no-op by default. |
 
@@ -1416,7 +1416,7 @@ Hub design note EV-01. Evaluation had three separate shapes before v1.9.0: a flo
 |---|---|
 | `EvalOutcome` (`e2a.evals`) | `score`, `passed`, `threshold`, `reason`, `grader`, `evidence`. `_evaluate_output` may return one or a float, as before. `BaseAgent.run()` records it in `state['eval_outcome']` and as an `evaluation` event in the message log (`eval.score`, `eval.threshold`, `eval.grader`, `eval.fallback`); `state['evaluation']` still says `ACCEPTED` or `FALLBACK` |
 | The run's trajectory | `ReadAccess` and `ModifyAccess` record each tool call (name, read or modify, scalar arguments, payload hash, outcome, status, latency; a denied call too); each agent adds its own entry. `state['trajectory']`, excluded from the request fingerprint |
-| Scorers | `exact`, `contains`, `schema`, `refusal`, `no_pii`, `grounded` (through `evaluate_answer`), `trajectory`; `score_case(state, expect)` runs the checks a case declares (lowest score wins; an empty `expect` fails) |
+| Scorers | `exact`, `contains`, `amounts` (v1.24.0), `schema`, `refusal`, `no_pii`, `grounded` (through `evaluate_answer`), `trajectory`; `score_case(state, expect)` runs the checks a case declares (lowest score wins; an empty `expect` fails) |
 | `ProjectReleaseGate` | A case with `expect` is scored by the default `_score_case` / `_probe` after the project's one hook, `_run_case(case)`; a case without `expect` still fails (fail-closed). `eval_trials` runs each case several times (mean, minimum, standard deviation, pass@k). `evidence['run']` labels the evidence `wiring`, `quality` or `live`, with the profile and model |
 | `BaseOnlineEvaluator` | The online-evaluation port (backlog B-2). After the claim is settled, `BaseWorkflow.execute()` submits a redacted record of the run when `config['online_evaluator']` is bound: sampled (`online_eval_sample_rate`), budgeted (`online_eval_max_per_minute`), never for a replay, a pause or an interrupted run; a failing evaluator is logged, never raised. `RecordingOnlineEvaluator`, `OutboxOnlineEvaluator`, `ScoringOnlineEvaluator` |
 | `calibration_report` | A scorer or judge against human labels: agreement, Cohen's kappa, correlation, suggested threshold |

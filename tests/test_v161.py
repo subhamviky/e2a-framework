@@ -194,6 +194,9 @@ def test_an_agent_names_itself_to_the_service():
         def _evaluate_output(self, response, state, ctx, messages):
             return 1.0
 
+        def _fallback(self, state, ctx, messages):
+            return {}
+
     Triage().run({'tenant_id': 't1'}, {**NO_RETRY, 'llm_service': Svc(lambda m: 'ok')}, tenant_id='t1')
     assert seen[0]['e2a.agent'] == 'triage'
 
@@ -250,6 +253,9 @@ def test_an_agent_scope_binds_its_own_llm_service():
         def _evaluate_output(self, response, state, ctx, messages):
             state['answer'] = response['text']
             return 1.0
+
+        def _fallback(self, state, ctx, messages):
+            return {}
 
     cfg = {**NO_RETRY, 'llm_service': default, 'scopes': {'agent:research': {'llm_service': research}}}
     assert Research().run({'tenant_id': 't1'}, cfg, tenant_id='t1')['answer'] == 'research'

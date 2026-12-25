@@ -4,14 +4,15 @@ V1.12.0 introduced opt-in contracts to E2A. The fixed agent and workflow paths r
 
 ## Compatibility and rollout
 
-| Consumer | Verified released pins |
+| Consumer | Released pins |
 |---|---|
-| Current Python runtime pair | E2A framework tag `v1.18.0` and optional orchestration `v0.4.1`. Orchestration pins that core tag. |
-| Managed providers | `v0.2.7` pins the core and adapter Git sources at `v1.18.0`. The adapter package version at that tag remains `1.13.0`. Its Gemini extra CI installs orchestration `v0.4.1`. `v0.2.6` with orchestration `v0.3.1` remains the pair for E2A `v1.16.0`. |
-| Finance assistant | E2A `v1.18.0`, orchestration `v0.4.1` and optional managed providers `v0.2.7`. It composes through `bindings_from_profile`. |
-| Order-to-cash, reconciliation and the settlement audit | E2A `v1.18.0` and optional managed providers `v0.2.7`. Order-to-cash and the audit assistant re-export `PagedIndex`. Reconciliation uses `build_profile_llm` only. |
-| A2C | Still pins its own E2A tag (`v1.16.0` at the last check). This adoption did not move it. |
-| Java and DSA | The Java packages on the `v1.18.0` tag remain `1.11.0`; `v1.21.0` releases them again as `1.21.0`. DSA pins were not part of this adoption. Python adaptive features carry no Java parity claim. |
+| Current Python core | E2A framework tag `v1.24.0`, with adapters `1.16.0` from the same tag. |
+| Current pair with orchestration or managed providers | E2A framework tag `v1.23.0`, optional orchestration `v0.5.3` and managed providers `v0.5.0`. Both pin that core tag, so install `v1.23.0` with them until a release of theirs pins `v1.24.0`. |
+| Managed providers, earlier pairs | `v0.2.7` pins the core and adapter Git sources at `v1.18.0`. The adapter package version at that tag remains `1.13.0`. Its Gemini extra CI installs orchestration `v0.4.1`. `v0.2.6` with orchestration `v0.3.1` remains the pair for E2A `v1.16.0`. |
+| Finance assistant (checked at the `v1.18.0` adoption) | E2A `v1.18.0`, orchestration `v0.4.1` and optional managed providers `v0.2.7`. It composes through `bindings_from_profile`. |
+| Order-to-cash, reconciliation and the settlement audit (checked at the `v1.18.0` adoption) | E2A `v1.18.0` and optional managed providers `v0.2.7`. Order-to-cash and the audit assistant re-export `PagedIndex`. Reconciliation uses `build_profile_llm` only. |
+| A2C | Pins its own E2A tag (`v1.22.0` in A2C `1.18.0`). |
+| Java and DSA | The Java packages on the `v1.18.0` tag remain `1.11.0`; `v1.21.0` releases them again as `1.21.0`, and the current release has them as `1.24.0`. DSA pins were not part of this adoption. Python adaptive features carry no Java parity claim. |
 
 `PagedIndex` and `build_profile_llm` are the public additions at `v1.18.0` ([ADR 0013](engineering/adr/0013-share-paged-index-and-profile-bootstrap-by-composition.md)):
 

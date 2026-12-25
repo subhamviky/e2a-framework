@@ -31,6 +31,8 @@ from botocore.exceptions import ClientError
 from e2a import (BaseCheckpointStore, BaseDistributedLock, BaseIdempotencyStore, BaseTransactionalStore,
                  ClaimResult, ClaimStatus, CommitResult, LeaseHandle, PhysicalOutcome)
 
+from .._keys import SCOPE, may_be_ours, row_in_doubt, scope_mark, scoped_key
+
 __all__ = ['DynamoDBIdempotencyStore', 'DynamoDBTransactionalStore', 'DynamoDBLease', 'DynamoDBCheckpointStore',
            'MAX_VALUE_BYTES', 'is_condition_failure']
 
@@ -123,6 +125,16 @@ class _DynamoDB:
     def _key(self, kind: str, *parts: str) -> Dict[str, Dict[str, str]]:
         return {self.pk: _s(self.prefix + kind + '#' + '#'.join(str(p) for p in parts)), self.sk: _s(kind.lower())}
 
+    def _scoped(self, kind: str, name: str, key: str):
+        """The key of a record that belongs to a tenant or table (v1.16.0, E2A-061: see _keys)."""
+        kind, rest, _ = scoped_key(kind, name, key)
+        return self._key(kind, rest)
+
+    def _old_form(self, kind: str, name: str, key: str) -> Optional[Dict]:
+        """For a name that contains '#': the record an earlier version may have stored for it."""
+        rest = scoped_key(kind, name, key)[2]
+        return self._read(self._key(kind, rest)) if rest else None
+
     def _read(self, key) -> Optional[Dict]:
         return self.client.get_item(TableName=self.table_name, Key=key, ConsistentRead=True).get('Item')
 
@@ -154,22 +166,44 @@ class _DynamoDB:
 # ------------------------------------------------------------ idempotency
 class DynamoDBIdempotencyStore(_DynamoDB, BaseIdempotencyStore):
     """The claim state machine of BaseIdempotencyStore on one item per (tenant, key):
-    ABSENT -> IN_PROGRESS(owner, lease_until) -> SUCCEEDED | FAILED_RETRYABLE | FAILED_FINAL | UNKNOWN."""
+    ABSENT -> IN_PROGRESS(owner, lease_until) -> SUCCEEDED | FAILED_RETRYABLE | FAILED_FINAL | UNKNOWN.
+
+    v1.16.0 (E2A-061): a tenant whose name contains '#' has a key form of its own. If only a record in
+    the old form exists for it, claim() answers RECOVERY_REQUIRED (see e2a_adapters._keys)."""
     capabilities = frozenset({'idempotency_store'})
     _table_key = 'dynamodb_idempotency_table'
 
     def _k(self, idempotency_key: str, kw: Dict):
-        return self._key('IDEM', kw.get('tenant_id') or '-', idempotency_key)
+        return self._scoped('IDEM', kw.get('tenant_id') or '-', idempotency_key)
+
+    def _in_doubt(self, idempotency_key, kw, recover: bool = False) -> bool:
+        """A record in the old form that may be this tenant's. A reconciler may take over what it could
+        take over before: an UNKNOWN or retryable record, or one whose lease has expired."""
+        old, now = self._old_form('IDEM', kw.get('tenant_id') or '-', idempotency_key), self.clock()
+        expires = _num(old, 'expires_at') if old else None
+        if not may_be_ours(old, expires is not None and now >= expires):
+            return False
+        state = _str(old, 'state')
+        free = state in ('UNKNOWN', 'FAILED_RETRYABLE') or (
+            state == 'IN_PROGRESS' and now >= (_num(old, 'lease_until') or 0))
+        return not (recover and free)
 
     def claim(self, idempotency_key, config=None, **kw) -> ClaimResult:
         key = self._k(idempotency_key, kw)
         owner = kw.get('owner') or str(uuid.uuid4())
         lease, ttl, fp = float(kw.get('lease_seconds') or 300), kw.get('ttl_seconds'), kw.get('fingerprint')
+        mark = scope_mark(kw.get('tenant_id') or '-', idempotency_key)
+        if '#' in str(kw.get('tenant_id') or '-') and self._read(key) is None and self._in_doubt(
+                idempotency_key, kw, bool(kw.get('recover'))):
+            return ClaimResult(ClaimStatus.RECOVERY_REQUIRED)
         for _ in range(_MAX_ATTEMPTS):
             now = self.clock()
             sets = ['#st = :inprog', '#ow = :owner', 'lease_until = :lease']
             values = {':inprog': _s('IN_PROGRESS'), ':owner': _s(owner), ':lease': _n(now + lease),
                       ':retry': _s('FAILED_RETRYABLE'), ':now': _n(now)}
+            if mark:
+                sets.append(f'{SCOPE} = :scope')
+                values[':scope'] = _s(mark[SCOPE])
             removes = ['#res']
             if fp is not None:
                 sets.append('fp = :fp')
@@ -246,7 +280,9 @@ class DynamoDBIdempotencyStore(_DynamoDB, BaseIdempotencyStore):
 
     def state_of(self, key, tenant_id=None) -> Optional[str]:
         item = self._read(self._k(key, {'tenant_id': tenant_id}))
-        return _str(item, 'state') if item else None
+        if item:
+            return _str(item, 'state')
+        return 'UNKNOWN' if self._in_doubt(key, {'tenant_id': tenant_id}) else None
 
 
 # ----------------------------------------------------------- transactional
@@ -257,7 +293,10 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
     v1.7.3: put_if_version(..., outbox=[records]) is one TransactWriteItems: the conditional
     update and a Put per record (``outbox`` is a DynamoDBOutboxStore in the same region; a
     transaction holds at most 100 items). from_config builds the outbox from the same
-    configuration (``dynamodb_state_table``, ``outbox_name``)."""
+    configuration (``dynamodb_state_table``, ``outbox_name``).
+
+    v1.16.0 (E2A-061): a table whose name contains '#' has a key form of its own. If a row of it exists
+    only in the old form, every operation raises RecoveryRequired and changes nothing."""
     capabilities = frozenset({'transactional_store', 'transactional_outbox'})
 
     def __init__(self, table=None, *, outbox=None, **kwargs):
@@ -272,7 +311,18 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
         return super().from_config(config, **kwargs)
 
     def _k(self, key: str, kw: Dict):
-        return self._key('ROW', kw.get('table_or_collection_name') or 'default', key)
+        return self._scoped('ROW', kw.get('table_or_collection_name') or 'default', key)
+
+    def _refuse_doubt(self, key: str, kw: Dict) -> None:
+        """Raise when only a row in the old form exists that may be this table's."""
+        name = kw.get('table_or_collection_name') or 'default'
+        if '#' in str(name) and self._read(self._k(key, kw)) is None and may_be_ours(
+                self._old_form('ROW', name, key)):
+            raise row_in_doubt(name, key)
+
+    @staticmethod
+    def _mark(key: str, kw: Dict) -> Dict[str, str]:
+        return scope_mark(kw.get('table_or_collection_name') or 'default', key)
 
     def get(self, key, config=None, **kw):
         found = self.get_versioned(key, config, **kw)
@@ -281,18 +331,25 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
     def get_versioned(self, key, config=None, **kw):
         item = self._read(self._k(key, kw))
         if not item or 'version' not in item:
+            if not item:
+                self._refuse_doubt(key, kw)
             return None
         return json.loads(_str(item, 'value')), int(_num(item, 'version'))
 
     def put(self, key, value, config=None, **kw) -> bool:
         """Unconditional write (a single writer by construction); the version still advances."""
+        self._refuse_doubt(key, kw)
+        mark = self._mark(key, kw)
         self.client.update_item(TableName=self.table_name, Key=self._k(key, kw),
-                                UpdateExpression='SET #v = :v ADD version :one',
+                                UpdateExpression='SET #v = :v' + (f', {SCOPE} = :scope' if mark else '')
+                                                 + ' ADD version :one',
                                 ExpressionAttributeNames={'#v': 'value'},
-                                ExpressionAttributeValues={':v': _s(_dump(value)), ':one': _n(1)})
+                                ExpressionAttributeValues={':v': _s(_dump(value)), ':one': _n(1),
+                                                           **({':scope': _s(mark[SCOPE])} if mark else {})})
         return True
 
     def delete(self, key, config=None, **kw) -> bool:
+        self._refuse_doubt(key, kw)
         old = self.client.delete_item(TableName=self.table_name, Key=self._k(key, kw), ReturnValues='ALL_OLD')
         return bool(old.get('Attributes'))
 
@@ -300,8 +357,13 @@ class DynamoDBTransactionalStore(_DynamoDB, BaseTransactionalStore):
         token, records = kw.get('fencing_token'), list(kw.get('outbox') or ())
         if records and self.outbox is None:
             raise ValueError('outbox records given, but this store has no outbox (construct it with outbox=)')
+        self._refuse_doubt(key, kw)
         new_version = (expected_version or 0) + 1
         sets, values = ['#v = :v', 'version = :new'], {':v': _s(_dump(value)), ':new': _n(new_version)}
+        mark = self._mark(key, kw)
+        if mark:
+            sets.append(f'{SCOPE} = :scope')
+            values[':scope'] = _s(mark[SCOPE])
         names = {'#v': 'value'}
         if expected_version is None:
             condition = 'attribute_not_exists(version)'

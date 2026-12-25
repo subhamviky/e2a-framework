@@ -194,6 +194,21 @@ class CoreContractTest {
     }
 
     @Test
+    void anAgentThatTheToolPolicyDoesNotNameGetsNoTool() {
+        Governance misspelled = new Governance(List.of(), Map.of("OrderAgnet", Set.of("get_price", "submit_payment")));
+        Map<String, Object> s = new OrderAgent().run(state("x"), RequestContext.begin("t1"), config(misspelled));
+        assertEquals("TOOL_DENIED", ((Map<?, ?>) s.get("refusal")).get("code"));
+        assertNull(s.get("price"), "not even a read");
+        assertTrue(pay.keys.isEmpty());
+        assertEquals(Set.of(), misspelled.allowedTools("OrderAgent"));
+
+        Governance complete = new Governance(List.of(), Map.of("OrderAgent", Set.of("get_price", "submit_payment")));
+        s = new OrderAgent().run(state("x"), RequestContext.begin("t1").withIdempotencyKey("k1"), config(complete));
+        assertEquals("COMMITTED", s.get("outcome"));
+        assertNull(Governance.none().allowedTools("OrderAgent"), "without a policy nothing is limited");
+    }
+
+    @Test
     void aTransportFailureOnAMaterialCallIsUnknown() {
         pay.broken = true;
         Map<String, Object> s = new OrderAgent().run(state("x"), RequestContext.begin("t1"), config(null));

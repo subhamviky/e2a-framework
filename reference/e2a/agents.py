@@ -118,7 +118,7 @@ class BaseAgent(ABC, _PropagationMixin):
             # v1.3: every hook declares the v1.2 parameters (checked when the class is defined)
             return call_hook(getattr(self, name), step, available)
 
-        start = time.time()
+        start, tokens_before = time.time(), self.__tokens_in(state)
         try:
             # screening stages (capacity, budget, sandbox, firewall) before anything reads the
             # request; deciding stages (approval) after _prepare has read the facts they need
@@ -145,6 +145,7 @@ class BaseAgent(ABC, _PropagationMixin):
                                     'refusal': {'reason': 'deadline' if expired else 'prepared refusal'}}
                     messages.info('evaluate_prepared_response')
                 else:
+                    self.__require_model_hooks()
                     response = self._infer(prompt, config, **common, **kwargs)
                     tokens_used = self.__track_usage(prompt, response, config, **kwargs)
                     state['cumulative_tokens_used'] = state.get('cumulative_tokens_used', 0) + tokens_used
@@ -226,7 +227,8 @@ class BaseAgent(ABC, _PropagationMixin):
                            'failed': 'failure' in state, 'latency_ms': round(latency * 1000, 1)})
         max_latency = resolve_config('max_latency', config, kwargs)
         self._log(messages.entries, ctx.correlation_id, 'INFO', 'agent_run_complete',
-                   latency=round(latency, 3), tokens_used=state.get('cumulative_tokens_used', 0))
+                   latency=round(latency, 3),           # this agent's own tokens (v1.24.0, E2A-075)
+                   tokens_used=max(0, self.__tokens_in(state) - tokens_before))
         state['tenant_id'] = ctx.tenant_id            # mirrored into the state for callers that read it
         state['correlation_id'] = ctx.correlation_id
         if latency > max_latency:
@@ -275,6 +277,19 @@ class BaseAgent(ABC, _PropagationMixin):
     # config['llm_service'] (a BaseLLMAgentService) through the
     # mixin's _infer().
  
+    def __require_model_hooks(self) -> None:
+        """v1.24.0 (E2A-079): before the model is called, not after it was paid for. _fallback is needed
+        too: a model refusal and a low score both end there."""
+        missing = [name for name in ('_evaluate_output', '_fallback')
+                   if getattr(getattr(self, name), '__func__', None) is getattr(BaseAgent, name)]
+        if missing:
+            raise NotImplementedError(f"{type(self).__name__} has a model step: implement {' and '.join(missing)}")
+
+    @staticmethod
+    def __tokens_in(state) -> float:
+        total = state.get('cumulative_tokens_used')
+        return total if isinstance(total, (int, float)) else 0
+
     def __track_usage(self, messages, response, config=None, **kwargs) -> int:
         """Base-owned, never overridden. Prefers an actual token count
         from the LLM provider's response metadata; falls back to a
@@ -349,7 +364,7 @@ class LLMOnlyAgent(ABC, _PropagationMixin):
             confidence = self._evaluate_output(
                 response, state, config, **common, **kwargs)
             min_conf = resolve_config('min_confidence', config, kwargs)
-            if confidence < min_conf:
+            if not confidence >= min_conf:          # also when the score is NaN
                 response = self._fallback(state, config, **common, **kwargs)
             state["response"] = response
         except Exception as e:

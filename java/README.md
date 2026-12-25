@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.23.0`).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.24.0`).
 
 | Module | What it gives you |
 |---|---|
@@ -50,6 +50,8 @@ workflow.execute(request, approved, config);
 
 Build the `Approval` from the decision your service has stored for this request, never from the request body. Put a step that needs an approval before the first posting: there is no `resume()` yet, so a pause after a posting ends in `RECOVERY_REQUIRED`.
 
+**The tool policy (v1.24.0).** Where `Governance` has a tool policy, it has to name every agent that uses a tool, by the exact `name()` of the agent. An agent that it does not name gets no tool. An empty policy limits nobody.
+
 **The lease.** `e2a.idempotency.lease` (Spring, default `PT5M`) says how long a claim may stay in progress. Keep it longer than your slowest command.
 
 ## Using it
@@ -60,7 +62,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.23.0
+    ref: v1.24.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -69,7 +71,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.23.0</version>
+    <version>1.24.0</version>
 </dependency>
 ```
 
