@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from e2a import (BaseCheckpointStore, BaseDistributedLock, BaseIdempotencyStore, BaseTransactionalStore,
                  ClaimResult, ClaimStatus, CommitResult, LeaseHandle, PhysicalOutcome)
 
+from ._keys import may_be_ours, row_in_doubt, scope_mark, scoped_key
+
 __all__ = ['CasBackend', 'InMemoryCasBackend', 'CasIdempotencyStore', 'CasTransactionalStore', 'CasLease',
            'CasCheckpointStore']
 
@@ -135,7 +137,10 @@ def _exhausted(what: str):
 
 # ------------------------------------------------------------ idempotency
 class CasIdempotencyStore(BaseIdempotencyStore):
-    """BaseIdempotencyStore's state machine on one document per (tenant, key)."""
+    """BaseIdempotencyStore's state machine on one document per (tenant, key).
+
+    v1.16.0 (E2A-061): a tenant whose name contains '#' has a key form of its own. If only a record in
+    the old form exists for it, claim() answers RECOVERY_REQUIRED (see e2a_adapters._keys)."""
     capabilities = frozenset({'idempotency_store'})
 
     def __init__(self, backend: CasBackend, clock: Callable[[], float] = time.time):
@@ -143,7 +148,19 @@ class CasIdempotencyStore(BaseIdempotencyStore):
 
     @staticmethod
     def _k(key: str, kw: Dict) -> str:
-        return f"IDEM#{kw.get('tenant_id') or '-'}#{key}"
+        return '#'.join(scoped_key('IDEM', kw.get('tenant_id') or '-', key)[:2])
+
+    def _in_doubt(self, key, kw, now: float, recover: bool = False) -> bool:
+        """A record in the old form that may be this tenant's. A reconciler may take over what it could
+        take over before: an UNKNOWN or retryable record, or one whose lease has expired."""
+        rest = scoped_key('IDEM', kw.get('tenant_id') or '-', key)[2]
+        found = self.backend.get(f'IDEM#{rest}') if rest else None
+        old = found[0] if found else None
+        if not may_be_ours(old, bool(old) and old.get('expires_at') is not None and now >= old['expires_at']):
+            return False
+        free = old.get('state') in ('UNKNOWN', 'FAILED_RETRYABLE') or (
+            old.get('state') == 'IN_PROGRESS' and now >= float(old.get('lease_until') or 0))
+        return not (recover and free)
 
     def claim(self, idempotency_key, config=None, **kw) -> ClaimResult:
         k, b = self._k(idempotency_key, kw), self.backend
@@ -151,7 +168,8 @@ class CasIdempotencyStore(BaseIdempotencyStore):
         lease, ttl, fp = float(kw.get('lease_seconds') or 300), kw.get('ttl_seconds'), kw.get('fingerprint')
         for _ in range(_MAX_ATTEMPTS):
             now = self.clock()
-            fresh = {'state': 'IN_PROGRESS', 'owner': owner, 'lease_until': now + lease}
+            fresh = {'state': 'IN_PROGRESS', 'owner': owner, 'lease_until': now + lease,
+                     **scope_mark(kw.get('tenant_id') or '-', idempotency_key)}
             if fp is not None:
                 fresh['fp'] = fp
             ttl_at = (now + float(ttl)) if ttl else None
@@ -159,6 +177,8 @@ class CasIdempotencyStore(BaseIdempotencyStore):
                 fresh['expires_at'] = ttl_at
             current = b.get(k)
             r = current[0] if current else None
+            if r is None and self._in_doubt(idempotency_key, kw, now, bool(kw.get('recover'))):
+                return ClaimResult(ClaimStatus.RECOVERY_REQUIRED)
             if r is None or r.get('state') == 'FAILED_RETRYABLE' or (
                     r.get('expires_at') is not None and now >= r['expires_at']):
                 if _write(b, k, current, fresh, ttl_at):
@@ -208,7 +228,9 @@ class CasIdempotencyStore(BaseIdempotencyStore):
 
     def state_of(self, key, tenant_id=None) -> Optional[str]:
         current = self.backend.get(self._k(key, {'tenant_id': tenant_id}))
-        return current[0].get('state') if current else None
+        if current:
+            return current[0].get('state')
+        return 'UNKNOWN' if self._in_doubt(key, {'tenant_id': tenant_id}, self.clock()) else None
 
 
 # ----------------------------------------------------------- transactional
@@ -218,7 +240,10 @@ class CasTransactionalStore(BaseTransactionalStore):
 
     v1.7.3: put_if_version(..., outbox=[records]) commits the records with the row through
     ``backend.commit`` (a Firestore batch, a Cosmos DB transactional batch). The store must be
-    built with ``outbox=``, an outbox store in the SAME database."""
+    built with ``outbox=``, an outbox store in the SAME database.
+
+    v1.16.0 (E2A-061): a table whose name contains '#' has a key form of its own. If a row of it exists
+    only in the old form, every operation raises RecoveryRequired and changes nothing."""
     capabilities = frozenset({'transactional_store'})
 
     def __init__(self, backend: CasBackend, clock: Callable[[], float] = time.time, outbox=None):
@@ -226,14 +251,29 @@ class CasTransactionalStore(BaseTransactionalStore):
 
     @staticmethod
     def _k(key: str, kw: Dict) -> str:
-        return f"ROW#{kw.get('table_or_collection_name') or 'default'}#{key}"
+        return '#'.join(scoped_key('ROW', kw.get('table_or_collection_name') or 'default', key)[:2])
+
+    def _row(self, key: str, kw: Dict):
+        """The stored row; raises when only a row in the old form exists that may be this table's."""
+        current = self.backend.get(self._k(key, kw))
+        if current is None:
+            name = kw.get('table_or_collection_name') or 'default'
+            rest = scoped_key('ROW', name, key)[2]
+            old = self.backend.get(f'ROW#{rest}') if rest else None
+            if old and may_be_ours(old[0]):
+                raise row_in_doubt(name, key)
+        return current
+
+    @staticmethod
+    def _mark(key: str, kw: Dict) -> Dict[str, str]:
+        return scope_mark(kw.get('table_or_collection_name') or 'default', key)
 
     def get(self, key, config=None, **kw):
         found = self.get_versioned(key, config, **kw)
         return found[0] if found else None
 
     def get_versioned(self, key, config=None, **kw):
-        current = self.backend.get(self._k(key, kw))
+        current = self._row(key, kw)
         if not current:
             return None
         return json.loads(current[0]['value']), int(current[0]['version'])
@@ -241,15 +281,15 @@ class CasTransactionalStore(BaseTransactionalStore):
     def put(self, key, value, config=None, **kw) -> bool:
         k, b, text = self._k(key, kw), self.backend, self.backend.dump(value)
         for _ in range(_MAX_ATTEMPTS):
-            current = b.get(k)
+            current = self._row(key, kw)
             doc = dict(current[0]) if current else {}
-            doc.update(value=text, version=int(doc.get('version') or 0) + 1)
+            doc.update(value=text, version=int(doc.get('version') or 0) + 1, **self._mark(key, kw))
             if _write(b, k, current, doc):
                 return True
         raise _exhausted(f'put of {key!r}')
 
     def delete(self, key, config=None, **kw) -> bool:
-        return self.backend.delete(self._k(key, kw))
+        return self._row(key, kw) is not None and self.backend.delete(self._k(key, kw))
 
     def put_if_version(self, key, value, expected_version, config=None, **kw) -> CommitResult:
         k, b, text = self._k(key, kw), self.backend, self.backend.dump(value)
@@ -257,7 +297,7 @@ class CasTransactionalStore(BaseTransactionalStore):
         if records and self.outbox is None:
             raise ValueError('outbox records given, but this store has no outbox (construct it with outbox=)')
         for _ in range(_MAX_ATTEMPTS):
-            current = b.get(k)
+            current = self._row(key, kw)
             r = current[0] if current else None
             version = int(r['version']) if r else None
             fence = r.get('fence') if r else None
@@ -265,7 +305,7 @@ class CasTransactionalStore(BaseTransactionalStore):
                 return CommitResult('FENCED', current_version=version)
             if version != expected_version:
                 return CommitResult('CONFLICT', current_version=version)
-            doc = {'value': text, 'version': (expected_version or 0) + 1}
+            doc = {'value': text, 'version': (expected_version or 0) + 1, **self._mark(key, kw)}
             if token is not None or fence is not None:
                 doc['fence'] = int(token) if token is not None else int(fence)
             if _write(b, k, current, doc, outbox=self.outbox, records=records):

@@ -15,5 +15,6 @@ E2A's port contract kit (e2a.port_contract), the brokers its messaging suite, on
 No AI vendor SDK is imported here (tests/test_boundary.py).
 """
 from . import config_keys  # noqa: F401  (registers the cloud keys)
+from ._keys import RecoveryRequired  # noqa: F401  (v1.16.0: a stored row whose table is not certain)
 
 __version__ = '1.15.0'

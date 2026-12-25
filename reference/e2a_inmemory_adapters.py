@@ -27,7 +27,7 @@ class InMemoryIdempotencyStore(BaseIdempotencyStore):
 
     @staticmethod
     def _k(key, kw):
-        return f"{kw.get('tenant_id') or '-'}:{key}"
+        return kw.get('tenant_id') or '-', key           # two parts, never one joined text (E2A-061)
 
     def claim(self, idempotency_key, config=None, **kw) -> ClaimResult:
         k, now = self._k(idempotency_key, kw), self._clock()

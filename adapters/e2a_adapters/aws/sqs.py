@@ -9,6 +9,12 @@
 
 Visibility is the lock: a received message is hidden for the queue's visibility timeout;
 nack() makes it visible again after the delay. delivery_count is ApproximateReceiveCount.
+
+FIFO queues and topics (v1.16.0, E2A-071), whose name ends in .fifo: give the message group in the
+attribute `message_group_id`, and `message_deduplication_id` unless the queue deduplicates by content.
+Both are sent as SQS's own parameters and can come from an outbox record's attributes too. The dead letters
+of <name>.fifo are in <name><suffix>.fifo. On a standard queue a group only means fair treatment, so it is
+sent only when the message has one.
 """
 import json
 from typing import Any, Dict, List, Optional
@@ -19,6 +25,15 @@ from e2a.messaging import BaseMessageBroker
 from .. import config_keys  # noqa: F401
 from .._body import decode_body
 from .._lazy import Lazy
+
+
+_ORDERING = {'message_group_id': 'MessageGroupId', 'message_deduplication_id': 'MessageDeduplicationId'}
+
+
+def _is_topic(destination: str) -> bool:
+    """An SNS topic ARN of any partition: arn:aws:sns:..., arn:aws-us-gov:sns:..., arn:aws-cn:sns:..."""
+    parts = destination.split(':')
+    return parts[0] == 'arn' and len(parts) > 2 and parts[2] == 'sns'
 
 
 class SQSBroker(BaseMessageBroker):
@@ -45,25 +60,47 @@ class SQSBroker(BaseMessageBroker):
 
     @staticmethod
     def _attrs(attributes: Optional[Dict[str, str]]) -> Dict[str, Dict[str, str]]:
-        return {str(k): {'DataType': 'String', 'StringValue': str(v)} for k, v in (attributes or {}).items()}
+        return {str(k): {'DataType': 'String', 'StringValue': str(v)} for k, v in (attributes or {}).items()
+                if k not in _ORDERING}
+
+    @staticmethod
+    def _ordering(destination: str, attributes: Optional[Dict[str, str]]) -> Dict[str, str]:
+        given = {param: str(attributes[name]) for name, param in _ORDERING.items() if (attributes or {}).get(name)}
+        if destination.endswith('.fifo') and 'MessageGroupId' not in given:
+            raise ValueError(f"{destination!r} is a FIFO queue or topic: the attribute 'message_group_id' is required")
+        return given
+
+    def _dead_letter_queue(self, source: str) -> str:
+        return f'{source[:-5]}{self.suffix}.fifo' if source.endswith('.fifo') else source + self.suffix
+
+    def _send_dead_letter(self, source: str, message: BrokerMessage, body: Any, attributes: Dict[str, str]) -> None:
+        queue = self._dead_letter_queue(source)
+        if queue.endswith('.fifo'):               # the same message moved twice is one dead letter
+            attributes = {'message_group_id': source, **attributes, 'message_deduplication_id': message.id}
+        self.client.send_message(QueueUrl=self._url(queue),
+                                 MessageBody=json.dumps(body, ensure_ascii=False, separators=(',', ':')),
+                                 MessageAttributes=self._attrs(attributes), **self._ordering(queue, attributes))
 
     def publish(self, destination, body, attributes=None, config=None):
         text = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
-        if destination.startswith('arn:aws:sns:'):
+        ordering = self._ordering(destination, attributes)
+        if _is_topic(destination):
             if self.sns is None:
                 raise ValueError('publishing to an SNS topic needs sns_client')
             return self.sns.publish(TopicArn=destination, Message=text,
-                                    MessageAttributes=self._attrs(attributes))['MessageId']
+                                    MessageAttributes=self._attrs(attributes), **ordering)['MessageId']
         return self.client.send_message(QueueUrl=self._url(destination), MessageBody=text,
-                                        MessageAttributes=self._attrs(attributes))['MessageId']
+                                        MessageAttributes=self._attrs(attributes), **ordering)['MessageId']
 
     def _receive(self, queue: str, max_messages: int, wait_seconds: float) -> List[BrokerMessage]:
         resp = self.client.receive_message(QueueUrl=self._url(queue), MaxNumberOfMessages=max(1, min(int(max_messages), 10)),
                                            WaitTimeSeconds=max(0, min(int(wait_seconds), 20)),
-                                           MessageAttributeNames=['All'], AttributeNames=['ApproximateReceiveCount'])
+                                           MessageAttributeNames=['All'], AttributeNames=['ApproximateReceiveCount', 'MessageGroupId'])
         out = []
         for m in resp.get('Messages', []):
             attrs = {k: v.get('StringValue') for k, v in (m.get('MessageAttributes') or {}).items()}
+            if (m.get('Attributes') or {}).get('MessageGroupId'):
+                attrs['message_group_id'] = m['Attributes']['MessageGroupId']
             body, problem = decode_body(m['Body'])           # one bad body never hides the others (E2A-047)
             out.append(BrokerMessage(m['MessageId'], body, {**attrs, **problem},
                                      int((m.get('Attributes') or {}).get('ApproximateReceiveCount', 0)) or None,
@@ -82,16 +119,14 @@ class SQSBroker(BaseMessageBroker):
 
     def dead_letter(self, source, message, reason, config=None):
         attrs = {**message.attributes, 'dead_letter_reason': str(reason)[:1000], 'dead_letter_source': source}
-        self.client.send_message(QueueUrl=self._url(source + self.suffix),
-                                 MessageBody=json.dumps(message.body, ensure_ascii=False, separators=(',', ':')),
-                                 MessageAttributes=self._attrs(attrs))
+        self._send_dead_letter(source, message, message.body, attrs)
         self.ack(source, message)            # only after the dead letter is safely stored
 
     def receive_dead_letters(self, source, max_messages=10, config=None):
-        return self._receive(source + self.suffix, max_messages, 0)
+        return self._receive(self._dead_letter_queue(source), max_messages, 0)
 
     def ack_dead_letter(self, source, message, config=None):
-        self.client.delete_message(QueueUrl=self._url(source + self.suffix), ReceiptHandle=message.receipt)
+        self.client.delete_message(QueueUrl=self._url(self._dead_letter_queue(source)), ReceiptHandle=message.receipt)
 
 
 class SQSLambdaBatch(BaseMessageBroker):
@@ -147,6 +182,8 @@ class SQSLambdaBatch(BaseMessageBroker):
                 continue
             attrs = {k: v.get('stringValue') for k, v in (r.get('messageAttributes') or {}).items()
                      if v.get('stringValue') is not None}
+            if (r.get('attributes') or {}).get('MessageGroupId'):
+                attrs['message_group_id'] = r['attributes']['MessageGroupId']
             try:
                 body = json.loads(r.get('body') or '')
                 if not isinstance(body, dict):
@@ -168,9 +205,7 @@ class SQSLambdaBatch(BaseMessageBroker):
         attrs = {**{k: v for k, v in message.attributes.items() if v is not None},
                  'dead_letter_reason': str(reason)[:1000], 'dead_letter_source': source}
         body = message.body if '_raw' not in message.body else {'_raw': message.body['_raw']}
-        self._sqs().client.send_message(QueueUrl=self._sqs()._url(source + self._sqs().suffix),
-                                        MessageBody=json.dumps(body, ensure_ascii=False, separators=(',', ':')),
-                                        MessageAttributes=self._sqs()._attrs(attrs))
+        self._sqs()._send_dead_letter(source, message, body, attrs)
         # not reported as failed: Lambda deletes it from the source
 
     def receive_dead_letters(self, source, max_messages=10, config=None):
