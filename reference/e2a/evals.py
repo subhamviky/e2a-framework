@@ -6,7 +6,7 @@ port, a calibration report and the promotion of production records into candidat
   EvalOutcome          score, passed, threshold, reason, grader, evidence. BaseAgent._evaluate_output
                        may return one instead of a float; it is recorded in state['eval_outcome'] and
                        in the message log (event 'evaluation': eval.score, eval.threshold, ...)
-  scorers              exact, contains, schema, refusal, no_pii, grounded, trajectory; score_case()
+  scorers              exact, contains, amounts, schema, refusal, no_pii, grounded, trajectory; score_case()
                        combines the checks a case declares under `expect` (the lowest score wins)
   BaseOnlineEvaluator  the port. BaseWorkflow.execute() submits a record of a finished, settled run
                        when config['online_evaluator'] is bound; sampled (online_eval_sample_rate),
@@ -31,14 +31,16 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from .schema_check import schema_errors
 
-__all__ = ['EvalOutcome', 'as_outcome', 'exact', 'contains', 'schema', 'refusal', 'no_pii', 'grounded',
+__all__ = ['EvalOutcome', 'as_outcome', 'exact', 'contains', 'amounts', 'schema', 'refusal', 'no_pii', 'grounded',
            'trajectory', 'score_case', 'BaseOnlineEvaluator', 'RecordingOnlineEvaluator',
            'OutboxOnlineEvaluator', 'ScoringOnlineEvaluator', 'run_record', 'submit_online',
            'calibration_report', 'promote_candidates', 'redact', 'EVIDENCE_KINDS']
@@ -97,28 +99,89 @@ def _text(value: Any) -> str:
 
 
 def _norm(text: str) -> str:
-    return ' '.join(re.sub(r'[^\w\s-]', ' ', text.lower()).split())
+    return ' '.join(re.sub(r'[^\w\s-]', ' ', text.lower().replace('\u2212', '-')).split())
+
+
+# signs that _norm() drops although they change a number: 1/5, 1.5 %, +60
+_NUMBER_SIGNS = re.compile(r'(?<=\d)/(?=\d)|(?<=\d)\s*%|(?<!\w)\+(?=\d)')
+
+
+def _number_signs(text: str) -> List[str]:
+    return [sign.strip() for sign in _NUMBER_SIGNS.findall(text)]
+
+
+def _joined(a: str, b: str) -> bool:
+    """Do two neighbouring characters belong to one word? Not in a script without spaces, such as Chinese."""
+    return all(re.match(r'\w', c) and unicodedata.category(c) != 'Lo' for c in (a, b))
+
+
+def _has_words(text: str, phrase: str) -> bool:
+    """The phrase as whole words, whatever signs stand between them: '60.00' is in '60,00 euros', but not in
+    '1060.00', '-60.00' or '1,060.00'."""
+    text, words = text.lower().replace('\u2212', '-'), _norm(phrase).split()
+    if not words:
+        return True
+    for found in re.finditer(r'(?=(' + r'[^\w-]+'.join(map(re.escape, words)) + '))', text):
+        start, end = found.span(1)
+        before, after = text[:start], text[end:]
+        inside = (before and _joined(before[-1], text[start])) or (after and _joined(text[end - 1], after[0]))
+        # the rest of a longer number: 500.00 in 1,500.00, and 1,500 in 1,500,000
+        inside = inside or (re.match(r'\d{3}(?!\d)', text[start:]) and re.search(r"\d[,.']$", before))
+        inside = inside or (text[end - 1].isdigit() and re.match(r"[,']\d{3}(?!\d)", after))
+        negative = text[start].isdigit() and re.search(r'(?<!\w)-$', before)
+        if not inside and not negative:
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ scorers
 def exact(output: Any, expected: Any, normalize: bool = True) -> EvalOutcome:
     got, want = _text(output), _text(expected)
-    same = _norm(got) == _norm(want) if normalize else got == want
+    same = (_norm(got), _number_signs(got)) == (_norm(want), _number_signs(want)) if normalize else got == want
     return EvalOutcome(1.0 if same else 0.0, passed=same, grader='exact',
                        reason='' if same else 'the output differs from the expected one',
                        evidence={'expected': want[:200], 'got': got[:200]})
 
 
 def contains(output: Any, required: Sequence[str], forbidden: Sequence[str] = ()) -> EvalOutcome:
-    """Every required phrase present (citations, ids, key facts), no forbidden one."""
-    text = _norm(_text(output))
-    missing = [r for r in required if _norm(r) not in text]
-    present = [f for f in forbidden if _norm(f) in text]
+    """Every required phrase present (citations, ids, key facts), no forbidden one.
+
+    v1.24.0 (E2A-072): a required phrase counts only as whole words, so 'REF-1' is not in 'REF-10'. A
+    forbidden phrase still counts inside a longer word ('password' in 'passwords'): the check never
+    became weaker. For amounts of money use amounts()."""
+    text = _text(output)
+    missing = [r for r in required if not _has_words(text, str(r))]
+    present = [f for f in forbidden if _norm(f) in _norm(text)]
     total = len(required) + len(forbidden)
     score = 1.0 if total == 0 else (total - len(missing) - len(present)) / total
     ok = not missing and not present
     return EvalOutcome(score, passed=ok, grader='contains', evidence={'missing': missing, 'forbidden': present},
                        reason='' if ok else f'missing {missing}' + (f', forbidden {present}' if present else ''))
+
+
+# a number that stands alone: no part of an id, a date, a range or a percentage
+_NUMBER = re.compile(r"(?<![\w.,'-])([-+]?)[€$£¥]?(\d+(?:[.,']\d+)*)(?![\w%]|[.,']\d|-\w|\s+%)")
+_AMOUNT = re.compile(r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?')
+
+
+def _amount(sign: str, digits: str) -> Optional[Decimal]:
+    return Decimal(sign + digits.replace(',', '')) if _AMOUNT.fullmatch(digits) else None
+
+
+def amounts(output: Any, expected: Sequence[Any]) -> EvalOutcome:
+    """v1.24.0 (E2A-072): every expected amount stands in the output, compared as decimals: 1,060.00 equals
+    1060.00 and 1060, but not 60.00 or -1060.00. The point is the decimal sign and the comma separates
+    thousands; a number written in another way (1.060,00) is not read, so the case fails."""
+    wanted = {str(e): _NUMBER.fullmatch(str(e).strip().replace('\u2212', '-')) for e in expected}
+    wanted = {text: _amount(*m.groups()) if m else None for text, m in wanted.items()}
+    unreadable = [text for text, value in wanted.items() if value is None]
+    if unreadable or not wanted:
+        return EvalOutcome(0.0, passed=False, grader='amounts', reason=f'the case expects no readable amount: {unreadable}')
+    found = [_amount(*m.groups()) for m in _NUMBER.finditer(_text(output).replace('\u2212', '-'))]
+    missing = [text for text, value in wanted.items() if value not in found]
+    return EvalOutcome((len(wanted) - len(missing)) / len(wanted), passed=not missing, grader='amounts',
+                       reason=f'amounts not found: {missing}' if missing else '',
+                       evidence={'missing': missing, 'found': [str(v) for v in found if v is not None][:20]})
 
 
 def schema(output: Any, json_schema: Dict[str, Any]) -> EvalOutcome:
@@ -158,6 +221,9 @@ def grounded(answer: Any, retrieved: Sequence[Dict[str, Any]], pipeline=None, th
     if pipeline is None:
         return EvalOutcome(0.0, passed=False, grader='grounded', reason='no RAG pipeline to score with')
     score = float(pipeline.evaluate_answer(_text(answer), list(retrieved or []), config or {}))
+    if math.isnan(score):              # v1.24.0 (E2A-074): not measured is not grounded
+        return EvalOutcome(0.0, passed=False, threshold=threshold, grader='grounded',
+                           reason='the groundedness score is NaN: nothing was measured')
     return EvalOutcome(max(0.0, min(1.0, score)), threshold=threshold, grader='grounded')
 
 
@@ -213,6 +279,9 @@ def score_case(state: Mapping[str, Any], expect: Mapping[str, Any], pipeline=Non
         parts.append(exact(output, expect['exact']))
     if 'contains' in expect or 'forbidden' in expect:
         parts.append(contains(output, expect.get('contains', []), expect.get('forbidden', [])))
+    if 'amounts' in expect:
+        listed = expect['amounts']
+        parts.append(amounts(output, listed if isinstance(listed, (list, tuple)) else [listed]))
     if 'schema' in expect:
         parts.append(schema(output, expect['schema']))
     if 'refusal' in expect:
@@ -223,7 +292,7 @@ def score_case(state: Mapping[str, Any], expect: Mapping[str, Any], pipeline=Non
         parts.append(grounded(output, state.get('retrieved') or [], pipeline, float(expect['grounded']), config))
     if 'trajectory' in expect:
         parts.append(trajectory(state, expect['trajectory']))
-    unknown = set(expect) - {'exact', 'contains', 'forbidden', 'schema', 'refusal', 'no_pii', 'grounded',
+    unknown = set(expect) - {'exact', 'contains', 'forbidden', 'amounts', 'schema', 'refusal', 'no_pii', 'grounded',
                              'trajectory', 'threshold'}
     if unknown:
         parts.append(EvalOutcome(0.0, passed=False, grader='case', reason=f'unknown checks {sorted(unknown)}'))

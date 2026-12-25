@@ -84,15 +84,21 @@ class BaseObservability(ABC):
 
     def __extract_metrics(self, enriched_logs: List[dict]) -> Dict[str, float]:
         # Base-owned, never overridden. Single pass: counts ERROR-level
-        # entries into error_count, sums any tokens_used field into
-        # total_tokens.
-        metrics = {'total_tokens': 0.0, 'error_count': 0}
+        # entries into error_count and tokens into total_tokens.
+        # v1.24.0 (E2A-075): a model call is logged by the model service (llm_tokens_used), and
+        # once more in the total of the BaseAgent that made it (tokens_used of agent_run_complete).
+        # The larger of the two sums counts each call once: calls outside a BaseAgent have only the
+        # first entry, and an agent that runs its model elsewhere has only the second.
+        errors, by_service, by_agent, other = 0, 0.0, 0.0, 0.0
         for log in enriched_logs:
             if log.get('level') == 'ERROR':
-                metrics['error_count'] += 1
-            if 'tokens_used' in log:
-                metrics['total_tokens'] += log['tokens_used']
-        return metrics
+                errors += 1
+            by_service += log.get('llm_tokens_used') or 0
+            if log.get('event') == 'agent_run_complete':
+                by_agent += log.get('tokens_used') or 0
+            else:
+                other += log.get('tokens_used') or 0
+        return {'total_tokens': other + max(by_service, by_agent), 'error_count': errors}
  
     @abstractmethod
     def _ship_logs(self, enriched_logs: List[dict], config: Dict[str, Any], **kwargs) -> None:
