@@ -15,6 +15,7 @@ import contextlib
 import random
 import concurrent.futures
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
@@ -24,6 +25,10 @@ from .config import resolve_config
 from .resilience import ResiliencePolicy, run_sync
 from .schema_check import schema_errors
 from ._propagation import _PropagationMixin
+
+_log = logging.getLogger(__name__)
+# A shared tool can serve concurrent requests. Track the send boundary per MCP call.
+_unsent_tool = ContextVar('e2a_unsent_tool', default=None)
  
 # ==================================================
 # BaseToolService  (client — REST or MCP transport)
@@ -116,6 +121,9 @@ class BaseToolService(ABC, _PropagationMixin):
 
         async def attempt():
             t = deadline.bound(timeout) if deadline else timeout
+            # Once any attempt starts, a later failure cannot rule out a write.
+            if _unsent_tool.get() is self:
+                _unsent_tool.set(None)
             return await asyncio.wait_for(
                 self._send_request(endpoint, body, token=token, timeout=t, config=config,
                                    **({'auth_headers': auth_headers} if auth_headers is not None else {}), **kwargs),
@@ -285,7 +293,8 @@ class BaseMCPServer(ABC, _PropagationMixin):
                           config: Dict[str, Any] = None, tenant_id: str = None,
                           **kwargs) -> Dict[str, Any]:
         """Default: resolve tool_name and delegate to the wrapped
-        handler's execute(). Returns an MCP-shaped result."""
+        handler's execute(). Returns an MCP-shaped result.
+        Missing physical_success is an error. Only explicit True confirms success."""
         entry = self.registered_tools.get(tool_name)
         if not entry:
             return {'content': [{'type': 'text',
@@ -302,14 +311,32 @@ class BaseMCPServer(ABC, _PropagationMixin):
                 return refused(f'{tool_name} changes data; this server does not allow it for this caller')
             if not tenant_id or not kwargs.get('idempotency_key'):
                 return refused(f'{tool_name} changes data; it needs a tenant and an idempotency_key')
+        handler = entry['handler']
+        token = _unsent_tool.set(None)
         try:
-            result = await entry['handler'].execute(
-                arguments, config, tenant_id=tenant_id, **kwargs)
-        except (ValueError, TypeError, PermissionError) as error:
-            logging.warning('%s refused %s: %s', self.server_name, tool_name, error)
-            return refused(f'{tool_name} refused the call')          # the reason is in the server's log
+            # Only the framework's execute() has a known transport boundary.
+            execute = handler.execute
+            if getattr(execute, '__func__', None) is BaseToolService.execute:
+                _unsent_tool.set(handler)
+            result = await execute(arguments, config, tenant_id=tenant_id, **kwargs)
+        except Exception as error:
+            _log.exception('MCP tool %s failed', tool_name)         # the reason stays in the server's log
+            if _unsent_tool.get() is handler and isinstance(error, (ValueError, TypeError, PermissionError)):
+                return refused(f'{tool_name} refused the call'
+                               + (' (NOT_COMMITTED)' if getattr(handler, 'material', False) else ''))
+            result = {'physical_success': False, 'error': 'Tool execution failed'}
+            if getattr(handler, 'material', False):
+                if _unsent_tool.get() is handler:
+                    result.update(status='NOT_COMMITTED', outcome=PhysicalOutcome.NOT_COMMITTED)
+                else:
+                    result.update(status='UNKNOWN', outcome=PhysicalOutcome.UNKNOWN,
+                                  error='Unknown outcome; reconcile before retrying')
+        finally:
+            _unsent_tool.reset(token)
+        # A blocked call can lack physical_success. Only explicit confirmation counts.
+        succeeded = isinstance(result, dict) and result.get('physical_success') is True
         return {'content': [{'type': 'text', 'text': str(result)}],
-                'isError': False}
+                'isError': not succeeded}
  
     # PRIVATE — framework-owned JSON-RPC envelope handling
     def __public_name(self, config, kwargs) -> str:

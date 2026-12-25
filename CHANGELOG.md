@@ -2,6 +2,10 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## Unreleased
+
+- **MCP tool errors (E2A-019). Behaviour change.** `BaseMCPServer` now reports `isError: true` when a tool omits `physical_success` or returns anything other than `True` for it. Exceptions are logged on the server. For material tools, a rejection before sending is `NOT_COMMITTED`. If the request may have been sent, the outcome is `UNKNOWN` and needs reconciliation before retrying.
+
 ## v1.24.0 • Every field is read, and a wrong number does not pass
 
 `e2a-framework` 1.24.0, `e2a-adapters` 1.16.0 and e2a-java 1.24.0. **Some checks are stricter. Read "To upgrade" first.**
