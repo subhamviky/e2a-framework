@@ -29,7 +29,8 @@ abstract sealed class ToolAccess permits ReadAccess, ModifyAccess {
             throw new ToolDenied("no tool named '" + name + "'");
         }
         if (allowed != null && !allowed.contains(name)) {
-            throw new ToolDenied("tool '" + name + "' is not allowed for this agent");
+            throw new ToolDenied("tool '" + name + "' is not allowed for this agent"
+                    + " (check its exact name in the governance tool policy)");
         }
         if (tool.material() != material()) {
             throw new ToolDenied("tool '" + name + "' is " + (tool.material() ? "material" : "read-only")
