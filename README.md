@@ -18,6 +18,8 @@ It focuses on the boundary where probabilistic reasoning meets deterministic ent
 
 > **Core thesis:** Probabilistic intelligence may propose an action. Deterministic enterprise controls must authorize, execute, and confirm material outcomes.
 
+**Positioning:** E2A is a production-derived enterprise extension layer around hyperscaler managed AI services and established agent frameworks, not a replacement for them. It translates 13+ years of enterprise platform, customer advisory and transactional-system experience into domain contracts, governed tool use, authorization and approvals, evaluation, auditability and transaction safety for a specific business vertical.
+
 ---
 
 > **In one sentence.** E2A is the runtime layer of a reusable engineering platform that turns business and architectural requirements into governed, AI-enabled applications: reusable execution contracts, cloud adapters, deterministic transaction boundaries and automated verification. Its siblings generate the projects (A2C, G2C, P0), bind the model providers (e2a-managed-providers) and supply algorithms (DSA); [the family at a glance](https://github.com/subhamviky/subhamviky#the-framework-family-at-a-glance).
