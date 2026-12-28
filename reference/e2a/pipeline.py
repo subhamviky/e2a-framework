@@ -47,6 +47,8 @@ NOT_CONFIGURED = 'NOT_CONFIGURED'
 
 
 class BasePipeline(ABC, _PropagationMixin):
+    """The delivery gates of a project. run_pipeline() runs seven stages in a fixed order and stops at the first
+    failure; a subclass implements the stages."""
  
     def __init__(self):
         # One image per E2A class family that deploys as its own

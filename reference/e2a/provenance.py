@@ -12,6 +12,7 @@ from .identity import Identity, _principal
 
 
 class SourceKind(str, Enum):
+    """Where a value came from: the user, an authorized read, the conversation, or a calculation."""
     INPUT = 'user_input'
     READ = 'authorized_read'
     HISTORY = 'conversation_entity'
@@ -20,6 +21,8 @@ class SourceKind(str, Enum):
 
 @dataclass(frozen=True)
 class ArgumentSource:
+    """One argument of an operation with its origin: which source and version, which tenant, and when it was
+    observed."""
     kind: SourceKind
     source_id: str
     tenant_id: str
@@ -30,6 +33,9 @@ class ArgumentSource:
 
 def operation_digest(identity: Identity, operation: str, revision: str,
                      arguments: Mapping[str, ArgumentSource]) -> str:
+    """A fingerprint of who asks, the operation, the revision of the record and every argument with its source.
+    Store it with the approval; verify_approval() compares it. Raises PermissionError for a source of another
+    tenant and ValueError for a missing fact."""
     tenant, actor = _principal(identity)
     fields = {}
     for name, fact in arguments.items():

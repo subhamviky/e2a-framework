@@ -75,6 +75,7 @@ def _to_json_list(v):
 
 @dataclass(frozen=True)
 class ConfigKey:
+    """One registered setting: its name, environment variable, default, type conversion, group and reader."""
     key: str                        # name in the config dict / kwargs
     env: Optional[str]              # environment variable (None = not env-resolvable)
     default: Any                    # scaffold default

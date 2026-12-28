@@ -269,6 +269,8 @@ def gate_report(gate: ProjectReleaseGate, report: Dict[str, Any]) -> Dict[str, A
 
 
 def run_release_gate(argv: Optional[List[str]] = None, gate_class=ProjectReleaseGate) -> int:
+    """The command line of a release gate: run it, write the report file and print a summary. Returns 0 only for
+    the status SUCCESS."""
     parser = argparse.ArgumentParser(description='Run the project release gate (E2A ProjectReleaseGate).')
     parser.add_argument('--root', default='.', help='the project root (default: the current directory)')
     parser.add_argument('--skip-tests', action='store_true', help='the CI ran the tests in its own step')

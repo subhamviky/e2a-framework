@@ -61,6 +61,9 @@ def _as_dict(obj: Any) -> Dict[str, Any]:
 
 
 class DelegatedRuntime(BaseLLMAgentService):
+    """Base for a managed agent runtime that runs its own loop behind the model port. A subclass implements
+    _run_session(); its tool calls come back through run_tool(), with read-only tools and a limit of
+    delegated_max_turns."""
     capabilities = frozenset({'managed_agent_runtime'})
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, client: Any = None,
@@ -72,6 +75,8 @@ class DelegatedRuntime(BaseLLMAgentService):
             self.bind_tool(name, *spec)
 
     def bind_tool(self, name: str, tool: BaseToolService, schema: Dict[str, Any]) -> None:
+        """Offer a tool to the managed session under this name. Raises MaterialToolRefused for a tool with a
+        material effect."""
         if getattr(tool, 'material', False):
             raise MaterialToolRefused(f'{name} has a material effect; a delegated runtime may only read')
         self.tools[name] = (tool, schema)

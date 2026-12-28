@@ -27,6 +27,7 @@ __all__ = ['StopReason', 'ToolCall', 'ToolDeclaration', 'Usage', 'Message', 'Mod
 
 
 class StopReason(str, Enum):
+    """Why the model stopped, in the same words for every provider."""
     END_TURN = 'end_turn'
     TOOL_USE = 'tool_use'
     MAX_TOKENS = 'max_tokens'
@@ -52,6 +53,7 @@ def parse_arguments(value: Any) -> Dict[str, Any]:
 
 @dataclass
 class ToolCall:
+    """A tool that the model asks for. The arguments are always a dict; a JSON string is parsed."""
     id: str
     name: str
     arguments: Dict[str, Any] = field(default_factory=dict)
@@ -61,20 +63,24 @@ class ToolCall:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'ToolCall':
+        """A ToolCall from {id, name, arguments}."""
         return cls(id=str(d.get('id') or ''), name=str(d['name']), arguments=d.get('arguments'))
 
     def to_dict(self) -> Dict[str, Any]:
+        """The call as {id, name, arguments}."""
         return {'id': self.id, 'name': self.name, 'arguments': dict(self.arguments)}
 
 
 @dataclass
 class ToolDeclaration:
+    """A tool that is offered to the model: its name, description and parameters as JSON Schema."""
     name: str
     description: str = ''
     parameters: Dict[str, Any] = field(default_factory=lambda: {'type': 'object', 'properties': {}})
     strict: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
+        """The declaration as a dict; `strict` only when it is set."""
         return {'name': self.name, 'description': self.description, 'parameters': self.parameters,
                 **({'strict': True} if self.strict else {})}
 
@@ -98,15 +104,19 @@ class Usage:
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> 'Usage':
+        """Usage from a dict. Missing counts are 0, other keys are ignored."""
         d = d or {}
         return cls(**{k: int(d.get(k) or 0) for k in cls.__dataclass_fields__})
 
     def to_dict(self) -> Dict[str, int]:
+        """All five counts as a dict."""
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
 
 @dataclass
 class Message:
+    """One message of a conversation in the shape every provider adapter maps from. The role is system, user,
+    assistant or tool."""
     role: str
     content: Union[str, List[Dict[str, Any]]] = ''
     tool_calls: List[ToolCall] = field(default_factory=list)
@@ -126,10 +136,12 @@ class Message:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Message':
+        """A Message from the canonical dict."""
         return cls(role=d['role'], content=d.get('content', ''), tool_calls=list(d.get('tool_calls') or []),
                    tool_call_id=d.get('tool_call_id'))
 
     def to_dict(self) -> Dict[str, Any]:
+        """The canonical dict. tool_calls and tool_call_id only when they are set."""
         out: Dict[str, Any] = {'role': self.role, 'content': self.content}
         if self.tool_calls:
             out['tool_calls'] = [c.to_dict() for c in self.tool_calls]

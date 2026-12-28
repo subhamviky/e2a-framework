@@ -33,22 +33,27 @@ class GovernanceRefusal(Exception):
 
 
 class CapacityRefusal(GovernanceRefusal, NFRViolationError):
+    """Too many requests in flight, or a dependency is down. The caller may try again later."""
     code, retryable = 'CAPACITY', True
 
 
 class TokenBudgetRefusal(GovernanceRefusal, ValueError):
+    """The token budget of the request is used up."""
     code = 'TOKEN_BUDGET'
 
 
 class FirewallRefusal(GovernanceRefusal, PermissionError):
+    """The input was refused: injected instructions, too long, or blocked by a classifier."""
     code = 'FIREWALL'
 
 
 class SandboxRefusal(GovernanceRefusal, PermissionError):
+    """An MCP tool was about to run without a declared sandbox."""
     code = 'SANDBOX'
 
 
 class ToolRefusal(GovernanceRefusal, PermissionError):
+    """The agent may not use this tool."""
     code = 'TOOL_DENIED'
 
 
@@ -92,6 +97,7 @@ class InflightLimiter:
 
     @contextlib.contextmanager
     def slot(self):
+        """Count one request while the block runs. It does not refuse; CapacityStage does."""
         with self._lock:
             self.inflight += 1
         try:
@@ -101,6 +107,7 @@ class InflightLimiter:
                 self.inflight -= 1
 
     def available(self) -> bool:
+        """Is the number of requests in flight within the limit?"""
         return self.inflight <= self.limit
 
 
@@ -113,6 +120,7 @@ class CapacityStage(IngressStage):
         self.limiter, self.breakers = limiter, list(breakers)
 
     def check(self, state, ctx, messages):
+        """Raise CapacityRefusal when the limiter is over its limit or a circuit is open."""
         if self.limiter is not None and not self.limiter.available():
             raise CapacityRefusal('execution capacity exceeded; retry later', self.name)
         # v1.23.0 (E2A-008): CircuitBreaker.state is 'closed', 'half_open' or 'open'
@@ -127,6 +135,7 @@ class TokenBudgetStage(IngressStage):
     name = 'token_budget'
 
     def check(self, state, ctx, messages):
+        """Raise TokenBudgetRefusal when the tokens used so far reach max_token_budget."""
         budget = float(ctx.setting('max_token_budget', float('inf')))
         used = state.get('cumulative_tokens_used', 0)
         if used >= budget:
@@ -148,6 +157,7 @@ class ApprovalStage(IngressStage):
         self.reason = reason
 
     def check(self, state, ctx, messages):
+        """Raise ApprovalRequired when the request needs an approval and has none."""
         if self.required(state, ctx) and not state.get('approval_granted'):
             messages.info('approval_required', reason=self.reason)
             raise ApprovalRequired(self.reason, self.name)
@@ -159,6 +169,7 @@ class SandboxStage(IngressStage):
     name = 'sandbox'
 
     def check(self, state, ctx, messages):
+        """Raise SandboxRefusal when an MCP tool is pending and no sandbox_profile is set."""
         if state.get('pending_mcp_tool_execution') and not ctx.setting('sandbox_profile', None):
             raise SandboxRefusal('MCP tool execution requires a sandboxed runtime', self.name)
         return state
@@ -173,6 +184,7 @@ def compile_redactions(rules: Iterable[Dict[str, str]]) -> List[Redaction]:
 
 
 def redact_text(text: str, rules: Sequence[Redaction]) -> Tuple[str, List[str]]:
+    """The text with every match replaced by its mask, and the names of the rules that matched."""
     found = []
     for name, pattern, mask in rules:
         text, count = pattern.subn(mask, text)
@@ -258,6 +270,8 @@ class FirewallStage(IngressStage):
         return None
 
     def check(self, state, ctx, messages):
+        """Raise FirewallRefusal for an injected instruction in any text, or for a field that is too long. Then
+        mask sensitive data in `fields`."""
         for field in self.fields:
             value = state.get(field)
             if isinstance(value, str) and self.max_chars and len(value) > self.max_chars:
@@ -285,6 +299,7 @@ class RedactionStage(EgressStage):
         self.redactions, self.fields = list(redactions), tuple(fields)
 
     def redact(self, response, state, ctx, messages):
+        """Mask the response: its text fields when it is a dict, or the whole text."""
         if isinstance(response, dict):
             for field in self.fields:
                 if isinstance(response.get(field), str):
@@ -327,6 +342,7 @@ class ManagedGuardrailStage(IngressStage):
 
     @property
     def client(self) -> Any:
+        """The client of the classifier, built on first use."""
         if self._client is None:
             self._client = self._build_client(self.config)
         return self._client
@@ -365,6 +381,8 @@ class ManagedGuardrailStage(IngressStage):
         return verdict.sanitized if verdict.sanitized is not None else text
 
     def check(self, state, ctx, messages):
+        """Screen each of the configured fields. A blocked text raises FirewallRefusal; a masked one replaces the
+        field."""
         for name in self.fields:
             value = state.get(name)
             if not isinstance(value, str) or not value:
@@ -387,6 +405,7 @@ class ManagedGuardrailEgressStage(EgressStage):
         self.screen, self.fields = screen, tuple(fields)
 
     def redact(self, response, state, ctx, messages):
+        """Screen the text of the response. A blocked one raises FirewallRefusal; a masked one replaces it."""
         def one(text):
             return self.screen.screen_text(text, ctx, messages)
         if isinstance(response, str):

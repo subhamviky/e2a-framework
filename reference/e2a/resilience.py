@@ -109,10 +109,12 @@ class RetryBudget:
         self._lock = threading.Lock()
 
     def deposit(self) -> None:
+        """Earn the share of one first attempt."""
         with self._lock:
             self._tokens = min(self._cap, self._tokens + self._ratio)
 
     def withdraw(self) -> bool:
+        """Pay for one retry. False when the budget is empty."""
         with self._lock:
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
@@ -121,6 +123,7 @@ class RetryBudget:
 
     @property
     def balance(self) -> float:
+        """The tokens left for retries."""
         return self._tokens
 
 
@@ -135,12 +138,14 @@ class CircuitBreaker:
 
     @property
     def state(self) -> str:
+        """'closed', 'open', or 'half_open' when the reset time has passed."""
         with self._lock:
             if self._opened_at is None:
                 return 'closed'
             return 'half_open' if self._clock() - self._opened_at >= self._reset else 'open'
 
     def allow(self) -> bool:
+        """May a call go out now? While the circuit is half open, only one call may, as a probe."""
         with self._lock:
             if self._opened_at is None:
                 return True
@@ -150,6 +155,7 @@ class CircuitBreaker:
             return False
 
     def record_success(self) -> None:
+        """The call worked: close the circuit and forget earlier failures."""
         with self._lock:
             self._failures, self._opened_at, self._probing = 0, None, False
 
@@ -160,6 +166,7 @@ class CircuitBreaker:
             self._probing = False
 
     def record_failure(self) -> None:
+        """The call failed: open the circuit at the threshold, or at once after a failed probe."""
         with self._lock:
             self._failures += 1
             if self._probing or self._failures >= self._threshold:
@@ -176,6 +183,8 @@ class Bulkhead:
 
     @contextlib.asynccontextmanager
     async def slot(self, timeout: float):
+        """Hold one of the places while the block runs. Raises BulkheadFullError when none is free within `timeout`
+        seconds."""
         self.waiting += 1
         try:
             await asyncio.wait_for(self._sem.acquire(), timeout=max(0.0, timeout))

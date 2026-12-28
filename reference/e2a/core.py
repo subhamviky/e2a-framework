@@ -121,10 +121,12 @@ class Deadline:
 
     @classmethod
     def after(cls, seconds: float) -> 'Deadline':
+        """A deadline this many seconds from now."""
         return cls(time.monotonic() + float(seconds))
 
     @classmethod
     def from_remaining_ms(cls, ms) -> 'Deadline':
+        """A deadline from the milliseconds that another process had left (the x-e2a-deadline-ms header)."""
         return cls.after(float(ms) / 1000.0)
 
     @classmethod
@@ -135,9 +137,11 @@ class Deadline:
         return cls.after(float(value))
 
     def remaining(self) -> float:
+        """Seconds left, never below 0."""
         return max(0.0, self._at - time.monotonic())
 
     def expired(self) -> bool:
+        """Has the deadline passed?"""
         return time.monotonic() >= self._at
 
     def bound(self, timeout: Optional[float]) -> float:
@@ -146,14 +150,17 @@ class Deadline:
         return rem if timeout is None else min(float(timeout), rem)
 
     def check(self, what: str = 'operation') -> None:
+        """Raise DeadlineExceeded, naming `what`, when the deadline has passed."""
         if self.expired():
             raise DeadlineExceeded(f'request deadline exceeded before {what}')
 
     def to_remaining_ms(self) -> int:
+        """Milliseconds left, to pass on to another process."""
         return int(self.remaining() * 1000)
 
 
 class ClaimStatus(str, Enum):
+    """The answer of an idempotency store to a claim: who owns the work, or what became of it."""
     CLAIMED = 'CLAIMED'                      # caller owns the work; execute it
     IN_PROGRESS = 'IN_PROGRESS'              # another owner holds an unexpired claim
     REPLAY = 'REPLAY'                        # already SUCCEEDED; result is the stored one
@@ -173,6 +180,7 @@ class ModelRefusal(Exception):
         self.provider, self.model, self.detail, self.category = provider, model, detail, category
 
     def as_dict(self) -> Dict[str, str]:
+        """The refusal as it stands in a result: provider, model, detail and category."""
         return {'provider': self.provider, 'model': self.model, 'detail': self.detail, 'category': self.category}
 
 
@@ -255,6 +263,8 @@ def classify_error(error: BaseException) -> ErrorClass:
 
 @dataclass
 class ClaimResult:
+    """What BaseIdempotencyStore.claim() returns: the status, the stored result for a REPLAY, and the owner of the
+    claim."""
     status: 'ClaimStatus'
     result: Optional[Dict[str, Any]] = None
     owner: Optional[str] = None
@@ -269,6 +279,7 @@ class CommitResult:
 
     @property
     def committed(self) -> bool:
+        """Did the store write the new version?"""
         return self.status == 'COMMITTED'
 
 

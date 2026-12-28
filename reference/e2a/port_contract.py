@@ -45,6 +45,7 @@ class FakeClock:
         return self.now
 
     def advance(self, seconds: float) -> None:
+        """Move the clock forward by this many seconds."""
         self.now += seconds
 
 

@@ -76,6 +76,7 @@ class TokenCredentialProvider(BaseCredentialProvider):
     """The default: a bearer token from the `auth_token` key (env TOOL_AUTH_TOKEN)."""
 
     def headers(self, target, scope=None, config=None, **kwargs):
+        """The Authorization header with the token, or {} when no token is set."""
         from .config import resolve_config
         token = resolve_config('auth_token', config, kwargs)
         return {'Authorization': f'Bearer {token}'} if token else {}
@@ -152,6 +153,7 @@ class BaseCacheStore(ABC):
 
     @abstractmethod
     def delete(self, key: str, config: Dict[str, Any] = None, **kwargs) -> bool:
+        """Remove the key."""
         pass
 
     # ---- single-flight (base-owned) ----
@@ -165,6 +167,7 @@ class BaseCacheStore(ABC):
 
     @property
     def single_flight_stats(self) -> Dict[str, int]:
+        """How many loads ran in this process, and how many callers waited for the load of another one."""
         st = self.__sf()
         return {'loads': st['loads'], 'followers': st['followers']}
 

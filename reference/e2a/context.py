@@ -77,6 +77,7 @@ class RequestContext:
         return replace(self, **changes)
 
     def setting(self, key: str, default: Any = _UNSET) -> Any:
+        """A setting of this request, as resolved at its start. Without a default, an unknown key raises KeyError."""
         if key in self.settings:
             return self.settings[key]
         if default is not _UNSET:
@@ -84,6 +85,7 @@ class RequestContext:
         raise KeyError(f"'{key}' is not a setting of this request")
 
     def expired(self) -> bool:
+        """Has the deadline of the request passed? False without a deadline."""
         return bool(self.deadline and self.deadline.expired())
 
 
@@ -97,17 +99,21 @@ class MessageLog:
         self.correlation_id, self.source = correlation_id, source
 
     def add(self, level: str, event: str, **fields) -> None:
+        """Append one entry with time, correlation id, level, event and the given fields."""
         import time
         self.entries.append({'timestamp': time.time(), 'correlation_id': self.correlation_id,
                              'level': level, 'event': event, 'class': self.source, **fields})
 
     def info(self, event: str, **fields) -> None:
+        """Append an entry with level INFO."""
         self.add('INFO', event, **fields)
 
     def warn(self, event: str, **fields) -> None:
+        """Append an entry with level WARN."""
         self.add('WARN', event, **fields)
 
     def error(self, event: str, **fields) -> None:
+        """Append an entry with level ERROR. record_telemetry() counts it as an error."""
         self.add('ERROR', event, **fields)
 
     def __iter__(self):
@@ -125,6 +131,7 @@ class FailedKeys:
         self.keys: List[str] = keys if keys is not None else []
 
     def add(self, key: str) -> None:
+        """Add the key, unless it is already in the list."""
         if key not in self.keys:
             self.keys.append(key)
 
@@ -291,9 +298,12 @@ class ReadAccess(_Access):
         return child
 
     def call(self, name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """Call a read-only tool and wait for its result. It may be retried. From code that runs on an event loop,
+        use acall()."""
         return self._call(name, payload, safe_to_retry=True)
 
     async def acall(self, name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """The same as call(), for async code."""
         return await self._acall(name, payload, safe_to_retry=True)
 
 
@@ -312,10 +322,13 @@ class ModifyAccess(_Access):
         return kinds.pop() if len(kinds) == 1 else PhysicalOutcome.UNKNOWN if kinds else None
 
     def call(self, name: str, payload: Mapping[str, Any], idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        """Call a tool with a material effect and return its typed outcome. The key is the request's, unless a
+        narrower one is given. After the deadline nothing is sent, and the outcome is NOT_COMMITTED."""
         key, refusal = self._material_key(name, idempotency_key)
         return refusal or self._call(name, payload, idempotency_key=key)
 
     async def acall(self, name: str, payload: Mapping[str, Any], idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        """The same as call(), for async code."""
         key, refusal = self._material_key(name, idempotency_key)
         return refusal or await self._acall(name, payload, idempotency_key=key)
 

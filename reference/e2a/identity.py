@@ -38,11 +38,13 @@ __all__ = ['Identity', 'IdentityRefused', 'BaseIdentityResolver', 'ClaimMapIdent
 
 
 class IdentityRefused(GovernanceRefusal, PermissionError):
+    """The caller could not be identified, or may not act for this tenant (code IDENTITY)."""
     code = 'IDENTITY'
 
 
 @dataclass(frozen=True)
 class Identity:
+    """Who calls: tenant, subject, roles and issuer, from claims that the gateway verified."""
     tenant_id: str
     subject: Optional[str] = None
     roles: List[str] = field(default_factory=list)
@@ -73,6 +75,7 @@ class BaseIdentityResolver:
 
     @classmethod
     def from_config(cls, config: Dict[str, Any]) -> 'BaseIdentityResolver':
+        """A resolver with this configuration. Bindings use it to build the seam."""
         return cls(config)
 
     def resolve(self, claims: Dict[str, Any], verified: bool, request_tenant: Optional[str] = None,

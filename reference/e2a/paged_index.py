@@ -34,6 +34,9 @@ from .ports import BaseTransactionalStore
 
 
 class PagedIndex:
+    """A list of ids that only grows, kept in pages of a transactional store, so that several replicas can append
+    at the same time. Iterating gives each id once, in the order of the pages."""
+
     def __init__(self, rows: BaseTransactionalStore, name: str, page_size: int = 500,
                  max_attempts: int = 100) -> None:
         self.rows, self.name, self.page_size, self.max_attempts = rows, name, page_size, max_attempts
@@ -42,6 +45,8 @@ class PagedIndex:
         return self.rows.get_versioned(f"{self.name}:head") or ({"pages": 1}, None)
 
     def append(self, item_id: str, deadline: Optional[Deadline] = None) -> None:
+        """Add the id, unless its last page already has it. Tries again when another writer was first. Raises
+        ConcurrencyConflict after max_attempts, or at the deadline."""
         for attempt in range(self.max_attempts):
             if deadline is not None and deadline.expired():
                 raise ConcurrencyConflict(f"{item_id!r} was not appended to {self.name!r} before the deadline")
@@ -70,4 +75,5 @@ class PagedIndex:
                     yield item_id
 
     def ids(self) -> List[str]:
+        """All ids as a list."""
         return list(self)

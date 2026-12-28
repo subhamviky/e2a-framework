@@ -56,10 +56,12 @@ class BrokerMessage:
 
     @property
     def tenant_id(self) -> Optional[str]:
+        """The tenant in the attributes, or None."""
         return self.attributes.get('tenant_id')
 
     @property
     def idempotency_key(self) -> Optional[str]:
+        """The idempotency key in the attributes, or None."""
         return self.attributes.get('idempotency_key')
 
 
@@ -122,6 +124,7 @@ class InMemoryBroker(BaseMessageBroker):
         self.visibility_seconds, self._clock = visibility_seconds, clock
 
     def publish(self, destination, body, attributes=None, config=None):
+        """Add a copy of the body to the queue and return its new id."""
         mid = str(uuid.uuid4())
         with self._lock:
             self._queues.setdefault(destination, []).append(
@@ -130,6 +133,7 @@ class InMemoryBroker(BaseMessageBroker):
         return mid
 
     def receive(self, source, max_messages=10, wait_seconds=0.0, config=None):
+        """Up to max_messages visible messages, hidden for visibility_seconds. Does not wait."""
         now, out = self._clock(), []
         with self._lock:
             for item in self._queues.get(source, []):
@@ -151,16 +155,19 @@ class InMemoryBroker(BaseMessageBroker):
         return None
 
     def ack(self, source, message, config=None):
+        """Remove the message. Without effect when it was delivered again since."""
         with self._lock:
             self._take(self._queues.get(source, []), message)
 
     def nack(self, source, message, delay_seconds=0.0, config=None):
+        """Make the message visible again after delay_seconds. Without effect when it was delivered again since."""
         with self._lock:
             for item in self._queues.get(source, []):
                 if item['id'] == message.id and item.get('receipt') == message.receipt:
                     item['visible_at'] = self._clock() + float(delay_seconds)
 
     def dead_letter(self, source, message, reason, config=None):
+        """Move the message to the dead letters of its queue, with the reason in its attributes."""
         with self._lock:
             item = self._take(self._queues.get(source, []), message)
             if item is not None:
@@ -169,6 +176,7 @@ class InMemoryBroker(BaseMessageBroker):
                 self._dead.setdefault(source, []).append(item)
 
     def receive_dead_letters(self, source, max_messages=10, config=None):
+        """Up to max_messages dead letters of the queue, hidden for visibility_seconds."""
         now, out = self._clock(), []
         with self._lock:
             for item in self._dead.get(source, []):
@@ -182,6 +190,7 @@ class InMemoryBroker(BaseMessageBroker):
         return out
 
     def ack_dead_letter(self, source, message, config=None):
+        """Remove a settled dead letter."""
         with self._lock:
             self._take(self._dead.get(source, []), message)
 
@@ -403,21 +412,27 @@ class BaseOutboxStore(ABC):
 
 
 class InMemoryOutboxStore(BaseOutboxStore):
+    """The reference outbox: one process, not durable. Used by tests."""
+
     def __init__(self) -> None:
         self._lock, self._records, self._fence = threading.Lock(), {}, -1
 
     def add(self, record, config=None, **kwargs):
+        """Store a record as PENDING and return its id."""
         rid = record.get('id') or str(uuid.uuid4())
         with self._lock:
             self._records[rid] = {**record, 'id': rid, 'status': 'PENDING', 'created_at': time.time()}
         return rid
 
     def pending(self, limit=100, config=None, **kwargs):
+        """Up to `limit` pending records, the oldest first."""
         with self._lock:
             rows = sorted((r for r in self._records.values() if r['status'] == 'PENDING'), key=lambda r: r['created_at'])
             return [dict(r) for r in rows[:limit]]
 
     def mark_published(self, record_id, config=None, **kwargs):
+        """Mark a pending record as published. False when it is not pending, or when the fencing token is older
+        than one seen before."""
         token = kwargs.get('fencing_token')
         with self._lock:
             if token is not None:

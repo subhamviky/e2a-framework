@@ -28,6 +28,8 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 # ==================================================
  
 class BaseInfraProvisioner(ABC):
+    """The infrastructure of one tenant as code. provision_landing_zone() calls the hooks in a fixed order, from
+    the network to the saga orchestrator, and then applies the result; a subclass writes them for one cloud."""
  
     def provision_landing_zone(self, tenant_id: str, tenancy_model: str,
                                 availability_tier: str = 'STANDARD',

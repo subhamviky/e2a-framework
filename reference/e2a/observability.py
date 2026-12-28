@@ -79,10 +79,12 @@ class open_span(SpanHandle):
         return self
 
     def set_attributes(self, attributes: Dict[str, Any]) -> None:
+        """Pass the facts to the engine, without those that are None."""
         if self._manager is not None:
             self._guarded(lambda: self._handle.set_attributes({k: v for k, v in attributes.items() if v is not None}))
 
     def record_error(self, error_type: str, message: Optional[str] = None) -> None:
+        """Pass the first error to the engine; later ones are dropped."""
         if self._manager is not None and not self._failed:
             self._failed = True
             self._guarded(lambda: self._handle.record_error(error_type, message))
@@ -105,6 +107,9 @@ class BaseObservability(ABC):
  
     def record_telemetry(self, message_log: List[dict], correlation_id: str,
                           config: Dict[str, Any] = None, **kwargs) -> None:
+        """Public entry point, called at the end of a request: add tenant, correlation id, time and version to
+        every log entry, count tokens and errors, and pass both to the three hooks. When a hook fails, the
+        entries go to the local log and nothing is raised."""
         config = config or {}
         enriched_logs = []
         for entry in (message_log or []):

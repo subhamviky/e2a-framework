@@ -17,6 +17,7 @@ def optional_port(fn: Callable) -> Callable:
 
 
 def declares_ctx(fn: Callable) -> bool:
+    """Does this hook have a parameter named `ctx`, that is, the v1.2 signature?"""
     try:
         return 'ctx' in inspect.signature(fn).parameters
     except (TypeError, ValueError):

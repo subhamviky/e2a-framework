@@ -445,6 +445,9 @@ class BaseIndexingPipeline(ABC, _PropagationMixin):
               idempotency_key: str = None, tenant_id: str = None,
               message_log: List[dict] = None, failed_keys: List[str] = None,
               ctx: Any = None, **kwargs) -> Dict[str, Any]:
+        """Public entry point: write or delete each document in the index of the tenant. A document that fails goes
+        to failed_keys and does not stop the others. Returns the counts `indexed` and `deleted`, with
+        `failed_keys` and `ignored_keys`."""
         config = config or {}
         if ctx is not None:                      # v1.2: the tenant comes from the request context
             if tenant_id and tenant_id != ctx.tenant_id:
@@ -580,12 +583,15 @@ class RAGPipeline:
         self.indexing, self.retrieval = indexing, retrieval
 
     def ingest(self, documents: List[Dict[str, Any]], config: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        """BaseIndexingPipeline.ingest() of the indexing side."""
         return self.indexing.ingest(documents, config, **kwargs)
 
     def retrieve(self, query: str, config: Dict[str, Any] = None, **kwargs) -> List[dict]:
+        """BaseRAGPipeline.retrieve() of the retrieval side."""
         return self.retrieval.retrieve(query, config, **kwargs)
 
     def evaluate_answer(self, answer: str, retrieved: Optional[List[dict]] = None,
                         config: Dict[str, Any] = None, **kwargs) -> float:
+        """BaseRAGPipeline.evaluate_answer() of the retrieval side."""
         return self.retrieval.evaluate_answer(answer, retrieved, config, **kwargs)
 

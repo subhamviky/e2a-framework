@@ -24,6 +24,8 @@ active_delegation = ContextVar("e2a_active_delegation", default=None)
 
 @dataclass(frozen=True, slots=True)
 class SpecialistModelBudget:
+    """Upper bounds for each model call of a delegated specialist: output tokens, price per token in millionths,
+    and tokens added for the message framing."""
     output_tokens: int
     micros_per_token: int
     framing_tokens: int = 128

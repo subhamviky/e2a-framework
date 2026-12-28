@@ -18,6 +18,8 @@ Mode = Literal['direct', 'adaptive', 'workflow', 'clarify']
 
 @dataclass(frozen=True)
 class RouteDecision:
+    """What the router understood: a capability with its arguments and mode, or a question to the user (mode
+    clarify)."""
     capability_id: str = ''
     arguments: Mapping[str, object] = field(default_factory=dict)
     mode: Mode = 'clarify'
@@ -29,6 +31,8 @@ class RouteDecision:
 
 @dataclass(frozen=True)
 class RouteBinding:
+    """How the application serves an intent: mode, risk, argument types, authorization and handler, with the lowest
+    confidence that is accepted."""
     mode: Mode
     risk: Literal['read', 'material']
     schema: Mapping[str, type]
@@ -99,6 +103,8 @@ class IntentRouter:
             self._registry[key] = replace(binding, schema=schema)
 
     def route(self, text: str, *, explicit: RouteDecision | None = None) -> RouteDecision:
+        """Decide which capability a text asks for: the explicit decision, else the rules, else the classifier. An
+        unknown, unregistered or uncertain result becomes a question to the user. Nothing is run."""
         decision = explicit if explicit is not None else self.rules(text)
         classified = decision is None and self.classifier is not None
         if classified:
@@ -155,6 +161,9 @@ class IntentRouter:
     def dispatch(self, decision: RouteDecision, identity: Identity, *, allowed: set[str],
                  granted_implementations: set[str] | frozenset[str] | None = None,
                  ctx: RequestContext | None = None, features=(), region=None, budget: TurnBudget | None = None):
+        """Run a decision after checking the grant, the arguments and the authorization. PermissionError or
+        ValueError when a check fails. A versioned capability runs through CapabilityReadTool and returns its
+        typed result."""
         binding = self._checked_binding(decision, identity, allowed)
         if isinstance(binding, CapabilityRoute):
             key = decision.capability_id

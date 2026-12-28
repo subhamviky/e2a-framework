@@ -49,6 +49,9 @@ class PreparedResponse:
 
 
 class BaseAgent(ABC, _PropagationMixin):
+    """One unit of work with a fixed order of steps: governance, reading, policy, an optional model call with
+    evaluation and fallback, effects, and confirmation. A subclass implements _build_messages() and the hooks
+    its work needs; callers use run()."""
 
     def __init_subclass__(cls, **kwargs):
         """v1.3: a hook with the v1.1 keyword signature is refused when the class is defined."""
@@ -359,6 +362,9 @@ class LLMOnlyAgent(ABC, _PropagationMixin):
     def run(self, state, config=None, correlation_id=None, io_config=None,
             idempotency_key=None, tenant_id=None, message_log=None,
             failed_keys=None, **kwargs) -> Dict[str, Any]:
+        """Public entry point: detect the modality, call its _handle_* hook, evaluate the answer, and use
+        _fallback() below min_confidence. The answer is in state['response']. An error goes to failed_keys and
+        _handle_error(); it is not raised."""
         config = config or {}
         correlation_id = correlation_id or state.get(
             "correlation_id", str(uuid.uuid4()))

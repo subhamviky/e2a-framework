@@ -36,6 +36,7 @@ _DEPRECATED_HOOKS = {'get_endpoint': '_get_endpoint'}      # public in v1.1, pro
 
 @dataclass(frozen=True)
 class Finding:
+    """One result of the check: the rule, its severity, the place in the code, and what is wrong."""
     rule: str
     severity: str
     path: str
@@ -210,6 +211,7 @@ def failed(findings: Iterable[Finding], strict: bool = True) -> bool:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """The command line of `python -m e2a.conformance`. Returns 1 when a rule is broken, else 0."""
     import argparse
     parser = argparse.ArgumentParser(prog='python -m e2a.conformance',
                                      description='Check the E2A Governed Entry Point rules (R1-R3).')
@@ -249,6 +251,7 @@ class AgentContract:
     config: Optional[Dict] = None
 
     def make_agent(self):
+        """Return a new instance of the agent under test. Required, unless the class sets `agent`."""
         raise NotImplementedError('AgentContract: implement make_agent() (or set `agent`)')
 
     # --------------------------------------------------------------- helpers
@@ -285,6 +288,7 @@ class AgentContract:
 
     # ----------------------------------------------------------------- tests
     def test_run_never_raises_on_a_hook_error(self):
+        """An error in a hook ends in the state that run() returns; it does not reach the caller."""
         from e2a._contract import declares_ctx
         agent = self._agent()
 
@@ -301,6 +305,7 @@ class AgentContract:
         assert isinstance(state, dict)
 
     def test_a_model_step_below_min_confidence_falls_back_and_commits_nothing(self, monkeypatch):
+        """An answer that is not good enough goes to the fallback, and no material tool is called."""
         calls = self._spy_material(monkeypatch)
         state = self._agent().run(self._state(), self._config(min_confidence=1.01), idempotency_key='contract-1')
         if state.get('evaluation') is None and 'response' not in state:
@@ -310,12 +315,14 @@ class AgentContract:
             assert calls == [], f'material tools called after a rejected evaluation: {calls}'
 
     def test_nothing_material_happens_after_the_deadline(self, monkeypatch):
+        """With an expired deadline, no material tool is called."""
         from e2a.core import Deadline
         calls = self._spy_material(monkeypatch)
         self._agent().run(self._state(), self._config(), idempotency_key='contract-2', deadline=Deadline.after(0))
         assert calls == [], f'material tools called after the deadline: {calls}'
 
     def test_the_request_tenant_reaches_the_result(self):
+        """The state that run() returns has the tenant of the request."""
         state = self._agent().run(self._state(), self._config())
         assert state.get('tenant_id') == self._state()['tenant_id']
 
