@@ -669,7 +669,23 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     # PROTECTED hooks — fully implemented; override only to specialise
     # ----------------------------------------------------------------
     def _estimate_tokens(self, message: Dict[str, Any]) -> int:
-        return len(str(message.get('content', ''))) // 4 + 4
+        # v1.26.0: the name and the arguments of a tool call are input too
+        calls = ''.join(str(c.get('name', '')) + json.dumps(c.get('arguments', {}), ensure_ascii=False, default=str)
+                        for c in message.get('tool_calls') or [])
+        return (len(str(message.get('content', ''))) + len(calls)) // 4 + 4
+
+    @staticmethod
+    def _message_groups(messages) -> List[List[int]]:
+        """The positions of the messages in units that only make sense whole (v1.26.0): an assistant
+        message with tool calls and the tool results that follow it, or one other message."""
+        groups: List[List[int]] = []
+        for i, message in enumerate(messages):
+            if message.get('role') == 'tool' and groups and (
+                    messages[groups[-1][0]].get('tool_calls') or messages[groups[-1][0]].get('role') == 'tool'):
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        return groups
 
     def _manage_context_budget(self, messages, budget, reasoning_budget, config, **kwargs):
         """Working-set management. System / priority-0 messages are
@@ -677,7 +693,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         rest is compressible history, kept newest-first as one contiguous
         recent window. Conversation order is preserved. Pinned + active
         alone exceeding the budget is an NFR violation, never silently
-        truncated."""
+        truncated. v1.26.0: a tool call and its results are kept or dropped
+        together; a provider refuses one without the other."""
         if not messages:
             raise ValueError('messages must be a non-empty list')
         effective = budget - (reasoning_budget or 0)
@@ -685,16 +702,18 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                   if m.get('priority') == 0 or m.get('role') == 'system'}
         active = ({i for i, m in enumerate(messages) if m.get('priority') == 1}
                   | {len(messages) - 1}) - pinned
+        groups = self._message_groups(messages)
+        active |= {i for g in groups if (pinned | active) & set(g) for i in g} - pinned
         invariant = sum(self._estimate_tokens(messages[i]) for i in pinned | active)
         if invariant > effective:
             raise NFRViolationError(
                 f'Context overflow: pinned+active ({invariant}) exceed budget ({effective}).')
         remaining, keep = effective - invariant, set(pinned | active)
-        for i in reversed([j for j in range(len(messages)) if j not in keep]):
-            cost = self._estimate_tokens(messages[i])
+        for group in reversed([g for g in groups if g[0] not in keep]):
+            cost = sum(self._estimate_tokens(messages[i]) for i in group)
             if cost > remaining:
                 break
-            keep.add(i)
+            keep.update(group)
             remaining -= cost
         return [messages[i] for i in sorted(keep)]
 

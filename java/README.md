@@ -50,6 +50,8 @@ workflow.execute(request, approved, config);
 
 Build the `Approval` from the decision your service has stored for this request, never from the request body. Put a step that needs an approval before the first posting: there is no `resume()` yet, so a pause after a posting ends in `RECOVERY_REQUIRED`.
 
+The step that posts after an approval must not call a model: `buildMessages` returns `null`. Otherwise the model chooses what is posted after the decision. Python refuses such a step since v1.26.0; this library does not yet.
+
 **The tool policy (v1.24.0).** Where `Governance` has a tool policy, it has to name every agent that uses a tool, by the exact `name()` of the agent. An agent that it does not name gets no tool. An empty policy limits nobody.
 
 **The lease.** `e2a.idempotency.lease` (Spring, default `PT5M`) says how long a claim may stay in progress. Keep it longer than your slowest command.

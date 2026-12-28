@@ -652,7 +652,7 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
 | `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
-| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. |
+| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. Since v1.26.0 an approved agent that calls a model and has `_act` is refused (`MODEL_AFTER_APPROVAL`), see §9.3. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
 
 ### 8.2 BaseAgent
@@ -728,8 +728,8 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `process_inference_stream` | entry (async gen) | same signature plus `include_result=False` → `AsyncGenerator[str]`, with the option one result dict at the end (v1.25.0) | Same admission; permit held for the stream; retried by the unary rules until the first piece is shown, never after; yields DLP-screened chunks; the deadline bounds the wait for each piece; the circuit breaker counts the end of the stream, and gives a half-open trial back at the first piece; failure recorded then re-raised; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
 | `drain` | public (async) | `(timeout=None, config=None) → bool` | Flip readiness, reject new work, wait ≤ `drain_timeout_seconds` for in-flight. |
 | `ready`, `inflight` | property | `→ bool`, `→ int` | Readiness signal; current permit holders. |
-| `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. |
-| `_manage_context_budget` | default | `(messages, budget, reasoning_budget, config, **kw) → list` | Pinned (system / priority 0) + active (last turn, priority 1) must fit, else `NFRViolationError`; then newest history first; order preserved. |
+| `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. Since v1.26.0 the name and arguments of tool calls count too. |
+| `_manage_context_budget` | default | `(messages, budget, reasoning_budget, config, **kw) → list` | Pinned (system / priority 0) + active (last turn, priority 1) must fit, else `NFRViolationError`; then newest history first; order preserved. Since v1.26.0 an assistant message with tool calls and its results are kept or dropped together. |
 | `_apply_kv_caching` | default | `(messages, tenant_id, config, **kw) → str \| None` | Pinned prefix ≥ `min_cache_threshold` → `kvcache/{tenant}/{sha256[:32]}`. |
 | `_compile_tool_schemas` | default | `(tools, config, **kw) → list` | Canonical `{name, description, parameters}`; name required. |
 | `_check_semantic_cache` / `_store_semantic_cache` | default (async) | `(messages, …, tenant_id, **kw)` | Hooks; default no cache. |
@@ -1063,6 +1063,8 @@ Ordering matters: messages are built before the governance gate (so the firewall
 ![Figure 22 — Declared steps, one claim, a pause and resume()](images/32_v12_workflow_steps.png)
 
 *Figure 22 — Declared steps, one claim, a pause and resume()*
+
+**What an approval covers (v1.26.0).** The approval stage runs before the model step, and `resume()` runs the paused step from its start. An agent that calls a model and then acts on the answer would therefore choose the amount after the decision. `BaseAgent.run()` refuses this before the model is called: `MODEL_AFTER_APPROVAL`, not retryable, nothing posted. Use two steps. The first lets the model propose and writes the proposal into the state. The second has no model step, needs the approval, and posts what the checkpoint shows. An agent whose `_act` takes nothing from the answer sets `act_uses_model_output = False`.
 
 ### 9.4 Inference gateway
 
@@ -1769,7 +1771,7 @@ This appendix lists the cross-cutting challenges E2A handles, so that a service'
 | # | Challenge | Mechanism | Specified in | Proof |
 |---|---|---|---|---|
 | C1 | The model chooses an action | `IntentRouter`: rules suggest, trusted bindings dispatch; low confidence clarifies | `e2a/routing.py`; capability declarations guide | `test_adaptive_contracts` |
-| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses | §8.7, §9.3 | `test_governance_stages` |
+| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses; `MODEL_AFTER_APPROVAL` | §8.7, §9.3 | `test_governance_stages`, `test_v1260` |
 | C3 | A stale or altered approval | `verify_approval`, `operation_digest` | `e2a/provenance.py`; adaptive compatibility guide | `test_adaptive_contracts` |
 | C4 | Success claimed, not proven | `BaseAgent._confirm` → `PhysicalOutcome` | §4, §8.2, §10.2 | `test_async_access`, `smoke_test_concurrency` |
 
