@@ -269,6 +269,20 @@ def test_e2a_088_trusted_fields_and_what_is_not_sent():
         Classifier({'guardrail_trusted_fields': 'policy_text'})
 
 
+# ------------------------------------------------------------------ tables of the in-memory store (E2A-089)
+def test_e2a_089_each_table_has_its_own_rows_and_fences():
+    store = InMemoryTransactionalStore()
+    a, b = {'table_or_collection_name': 'orders'}, {'table_or_collection_name': 'invoices'}
+    assert store.put('k', 'order', **a) and store.get('k', **b) is None and store.get('k') is None
+    assert store.put_if_version('k', 'invoice', None, fencing_token=9, **b).committed
+    assert store.put_if_version('k', 'order 2', 1, fencing_token=3, **a).committed        # the other table's fence
+    assert store.put_if_version('k', 'late', 1, fencing_token=8, **b).status == 'FENCED'
+    assert store.get_versioned('k', **a) == ('order 2', 2) and store.get_versioned('k', **b) == ('invoice', 1)
+    assert store.delete('k', **a) and not store.delete('k', **a) and store.get('k', **b) == 'invoice'
+    store.put('k', 'plain')
+    assert store.get('k', table_or_collection_name='default') == 'plain'       # as the cloud adapters
+
+
 # ------------------------------------------------------------------ documents (E2A-092)
 def test_e2a_092_the_environment_example_is_generated_from_the_registry():
     assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == env_example()

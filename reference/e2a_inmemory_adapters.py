@@ -89,7 +89,8 @@ class InMemoryIdempotencyStore(BaseIdempotencyStore):
 
 class InMemoryTransactionalStore(BaseTransactionalStore):
     """Versioned rows; put_if_version() is an atomic compare-and-set and
-    rejects fenced (stale-lease) writes."""
+    rejects fenced (stale-lease) writes. Each table (`table_or_collection_name`, else 'default') has
+    its own rows and fencing tokens (v1.26.0, E2A-089)."""
 
     capabilities = frozenset({'transactional_store', 'transactional_outbox'})
 
@@ -100,14 +101,19 @@ class InMemoryTransactionalStore(BaseTransactionalStore):
         self.conflicts = self.fenced = 0
         self.outbox = outbox
 
+    @staticmethod
+    def _k(key, kw):
+        return kw.get('table_or_collection_name') or 'default', key
+
     def get(self, key, config=None, **kw):
-        r = self._rows.get(key)
+        r = self._rows.get(self._k(key, kw))
         return r[0] if r else None
 
     def get_versioned(self, key, config=None, **kw):
-        return self._rows.get(key)
+        return self._rows.get(self._k(key, kw))
 
     def put(self, key, value, config=None, **kw) -> bool:
+        key = self._k(key, kw)
         with self._lock:
             ver = (self._rows[key][1] + 1) if key in self._rows else 1
             self._rows[key] = (value, ver)
@@ -115,12 +121,13 @@ class InMemoryTransactionalStore(BaseTransactionalStore):
 
     def delete(self, key, config=None, **kw) -> bool:
         with self._lock:
-            return self._rows.pop(key, None) is not None
+            return self._rows.pop(self._k(key, kw), None) is not None
 
     def put_if_version(self, key, value, expected_version, config=None, **kw) -> CommitResult:
         token, records = kw.get('fencing_token'), list(kw.get('outbox') or ())
         if records and self.outbox is None:
             raise ValueError('outbox records given, but this store has no outbox (construct it with outbox=)')
+        key = self._k(key, kw)
         with self._lock:
             if token is not None:
                 if token < self._fence.get(key, 0):
