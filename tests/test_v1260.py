@@ -1,0 +1,234 @@
+"""v1.26.0: one record per model call, DLP for parsed output, every text through the classifier, tables of the
+in-memory store, the user's token for gateway tools, and the claim and secret scan of the build pipeline."""
+import asyncio
+import json
+import logging
+import threading
+
+import pytest
+
+from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
+                 FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
+                 env_example)
+from e2a.context import MessageLog, ModifyAccess, ReadAccess
+from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
+from test_smoke_scripts import REFERENCE
+from test_v1230 import G2C, aidlc  # noqa: F401  (the fixture)
+from test_v1250 import ASK, Service
+
+SSN, CARD = '123-45-6789', '4111 1111 1111 1111'
+
+
+class Recorder(BaseObservability):
+    """Keeps what core reports: the records of model calls, the metrics and the spans."""
+
+    def __init__(self):
+        self.records, self.metrics, self.spans, self.logs = [], [], [], []
+
+    def record_inference(self, attributes, config=None, **kwargs):
+        self.records.append(attributes)
+        super().record_inference(attributes, config, **kwargs)
+
+    def span(self, kind, name, attributes=None):
+        recorder = self
+
+        class Handle:
+            def __init__(self): self.seen = dict(attributes or {}, kind=kind)
+            def __enter__(self): recorder.spans.append(self.seen); return self
+            def __exit__(self, *a): return False
+            def set_attributes(self, more): self.seen.update(more)
+            def record_error(self, error_type, message=None): self.seen['error'] = (error_type, message)
+        return Handle()
+
+    def _emit_counter(self, name, value, dimensions=None, config=None, **kwargs):
+        self.metrics.append((name, value, (dimensions or {}).get('model')))
+    _emit_histogram = _emit_counter
+
+    def _ship_logs(self, enriched_logs, config, **kwargs): self.logs.extend(enriched_logs)
+    def _emit_metrics(self, metrics, config, **kwargs): pass
+    def _export_traces(self, correlation_id, logs, config, **kwargs): pass
+
+    def total(self, name):
+        return sum(value for metric, value, _ in self.metrics if metric == name)
+
+
+def infer(service, config=None, **kwargs):
+    return asyncio.run(service.process_inference(ASK, config, tenant_id='t1', **kwargs))
+
+
+def stream(service, config=None, **kwargs):
+    async def read():
+        return [piece async for piece in service.process_inference_stream(ASK, config, tenant_id='t1', **kwargs)]
+    return asyncio.run(read())
+
+
+# ------------------------------------------------------------------ one record per call (E2A-085)
+PRICES = {'big': {'input_per_mtok': 100.0, 'output_per_mtok': 100.0}, 'small': {'input_per_mtok': 1.0, 'output_per_mtok': 2.0}}
+SMALL_COST = (1000 * 1 + 500 * 2) / 1e6
+
+
+class Routed(BaseLLMAgentService):
+    """The model 'big' fails or refuses; every other model answers with 1000 + 500 tokens."""
+    first = None
+
+    async def _dispatch_upstream_call(self, messages, model_id, temperature, max_tokens, tools, stop_sequences,
+                                      cache_handle, config, **kwargs):
+        if model_id == 'big' and self.first == 'refusal':
+            return ModelResult(text='no', stop_reason='refusal')
+        if model_id in ('big', 'broken'):
+            raise ConnectionError('down')
+        return ModelResult(text=f'from {model_id}', usage=Usage(1000, 500))
+
+    async def _dispatch_upstream_stream(self, messages, model_id, temperature, max_tokens, config, **kwargs):
+        yield 'text'
+        yield ModelResult(usage=Usage(1000, 500))
+
+
+ROUTE = {'enable_semantic_cache': False, 'llm_max_retries': 0, 'model_id': 'big', 'model_price_table': PRICES}
+
+
+@pytest.mark.parametrize('kind', ['transient', 'refusal'])
+def test_e2a_085_a_routed_answer_is_recorded_once_for_the_model_that_answered(kind):
+    engine, service = Recorder(), Routed()
+    service.first = kind
+    out = infer(service, {**ROUTE, 'observability_engine': engine, 'model_routes': [{'on': [kind], 'to': 'small'}]},
+                agent_name='triage', workflow_step='s1')
+    assert out['cost_usd'] == pytest.approx(SMALL_COST) and out['fallback_from']['model_id'] == 'big'
+    assert len(engine.records) == 1
+    record = engine.records[0]
+    assert record['gen_ai.request.model'] == 'small' and record['e2a.cost_usd'] == out['cost_usd']
+    assert record['e2a.fallback_from'] == 'big' and record['e2a.agent'] == 'triage' and record['e2a.workflow_step'] == 's1'
+    assert engine.total('e2a.llm.tokens') == 1500 and engine.total('e2a.llm.inference_total') == 1
+    assert engine.total('e2a.llm.cost_usd') == pytest.approx(SMALL_COST)
+    outer, inner = [s for s in engine.spans if s['kind'] == 'model']           # nor do the spans add up to twice
+    assert 'gen_ai.usage.input_tokens' not in outer and 'e2a.cost_usd' not in outer
+    assert outer['e2a.fallback_from'] == 'big' and outer['e2a.status'] == 'SUCCESS'
+    assert inner['gen_ai.usage.input_tokens'] == 1000
+
+
+def test_e2a_085_a_route_to_another_service_uses_the_prices_and_the_engine_of_the_first():
+    engine = Recorder()
+    target = Routed({'enable_semantic_cache': False})
+    first = Routed({**ROUTE, 'observability_engine': engine,
+                    'model_routes': [{'on': ['transient'], 'llm_service': target, 'to': 'small'}]})
+    out = infer(first)
+    assert out['cost_usd'] == pytest.approx(SMALL_COST) and len(engine.records) == 1
+    own, target._config['model_price_table'] = Recorder(), {'small': {'input_per_mtok': 7.0}}
+    target._config['observability_engine'] = own                               # its own settings win
+    assert infer(first)['cost_usd'] == pytest.approx(0.007) and len(own.records) == 1 and len(engine.records) == 1
+
+
+def test_e2a_085_a_route_that_fails_too_is_recorded_as_failed_and_costs_nothing():
+    engine = Recorder()
+    out = infer(Routed(), {**ROUTE, 'observability_engine': engine, 'model_routes': [{'on': ['transient'], 'to': 'broken'}]})
+    assert out['status'] == 'FAILED' and engine.total('e2a.llm.tokens') == engine.total('e2a.llm.cost_usd') == 0
+    assert [r['gen_ai.request.model'] for r in engine.records] == ['broken', 'big']
+
+
+def test_e2a_085_a_stream_is_recorded_once_for_its_model():
+    engine = Recorder()
+    out = stream(Routed(), {**ROUTE, 'model_id': 'small', 'observability_engine': engine}, include_result=True)
+    assert out[-1]['cost_usd'] == pytest.approx(SMALL_COST) and len(engine.records) == 1
+    assert engine.records[0]['gen_ai.request.model'] == 'small' and engine.total('e2a.llm.tokens') == 1500
+
+
+# ------------------------------------------------------------------ a failed stream (E2A-093)
+@pytest.mark.parametrize('pieces, status, error', [
+    ([TimeoutError('down')], 'FAILED', TimeoutError), (['some text ' * 30, ConnectionError('cut')], 'FAILED', ConnectionError),
+    ([ModelRefusal('p', 'm1', 'no', 'violence')], 'REFUSED', ModelRefusal)])
+def test_e2a_093_a_failed_stream_is_recorded_once_like_a_failed_call(pieces, status, error):
+    engine, unary = Recorder(), Recorder()
+    failed = []
+    with pytest.raises(error):
+        stream(Service(streams=[pieces]), {'observability_engine': engine, 'llm_max_retries': 0}, failed_keys=failed,
+               correlation_id='c1', agent_name='triage')
+    infer(Service(answer=pieces[-1]), {'observability_engine': unary, 'llm_max_retries': 0}, correlation_id='c1',
+          agent_name='triage')
+    assert engine.records == unary.records and len(engine.records) == 1 and failed == ['c1']
+    assert engine.records[0]['e2a.status'] == status and engine.total('e2a.llm.inference_total') == 1
+
+
+def test_e2a_093_a_strict_schema_failure_and_a_closed_stream():
+    engine = Recorder()
+    config = {'observability_engine': engine, 'structured_output_strict': True}
+    with pytest.raises(ValueError):
+        stream(Service(streams=[['{"a": 1}']]), config, include_result=True, response_schema={'type': 'array'})
+    assert [r['e2a.status'] for r in engine.records] == ['FAILED']
+
+    async def close_early():
+        pieces = Service(streams=[['x' * 400, 'y' * 400]]).process_inference_stream(ASK, config, tenant_id='t1')
+        await pieces.__anext__()
+        await pieces.aclose()
+    asyncio.run(close_early())
+    assert len(engine.records) == 1                       # the reader stopped: nothing failed
+
+
+# ------------------------------------------------------------------ DLP for parsed output (E2A-091)
+ANSWER = {'name': 'Ann', 'ssn': SSN, 'lines': [{'note': f'card {CARD}', 'amount': 12.5, 'paid': True, 'due': None}]}
+MASKED = {'name': 'Ann', 'ssn': '[REDACTED_BY_E2A_DLP]',
+          'lines': [{'note': 'card [REDACTED_BY_E2A_DLP]', 'amount': 12.5, 'paid': True, 'due': None}]}
+SCHEMA = {'type': 'object', 'required': ['ssn'], 'properties': {'ssn': {'type': 'string', 'pattern': r'^\d{3}-\d{2}-\d{4}$'}}}
+
+
+@pytest.mark.parametrize('streamed', [False, True])
+def test_e2a_091_parsed_output_is_masked_like_the_text(streamed):
+    text = json.dumps(ANSWER)
+    service = Service(answer=ModelResult(text=text), streams=[[text[:30], text[30:]]])
+    out = stream(service, include_result=True, response_schema=SCHEMA)[-1] if streamed else infer(service, response_schema=SCHEMA)
+    assert out['structured_output'] == MASKED and json.loads(out['text']) == MASKED and out['dlp_redactions'] == 2
+    if not streamed:                                      # checked against what the model answered
+        assert out['structured_output_valid'] is True and 'schema_errors' not in out
+    off = infer(service, {'dlp_enabled': False}, response_schema=SCHEMA)
+    assert off['structured_output'] == ANSWER
+
+
+def test_e2a_091_nothing_that_quotes_the_output_shows_it():
+    log, failed = [], []
+    wrong = {'type': 'object', 'properties': {'ssn': {'enum': ['x']}}}
+    out = infer(Service(answer={'text': json.dumps({'ssn': SSN})}), response_schema=wrong)
+    assert out['structured_output_valid'] is False and SSN not in json.dumps(out)
+    out = infer(Service(answer={'text': f'no JSON {SSN}'}), response_schema=wrong)
+    assert SSN not in json.dumps(out) and 'raw' in out['structured_output']
+    out = infer(Service(answer={'text': json.dumps({'ssn': SSN})}), {'structured_output_strict': True},
+                response_schema=wrong, message_log=log, failed_keys=failed)
+    assert out['status'] == 'FAILED' and SSN not in json.dumps(out) + json.dumps(log)
+
+
+# ------------------------------------------------------------------ a semantic cache hit (E2A-096)
+class Cached(Service):
+    stored = None
+
+    async def _check_semantic_cache(self, messages, config, tenant_id=None, **kwargs):
+        return self.stored
+
+    async def _store_semantic_cache(self, messages, payload, config, tenant_id=None, **kwargs):
+        self.stored = payload
+
+
+class Answer(BaseAgent):
+    def _build_messages(self, state, ctx): return ASK
+    def _evaluate_output(self, response, state, ctx): return 1.0
+    def _fallback(self, state, ctx): return {}
+
+
+def test_e2a_096_a_cache_hit_costs_the_agent_and_the_reports_nothing():
+    service = Cached(ModelResult(text='due: 5', usage=Usage(1000, 500), raw_metadata={'request': 'r1'}))
+    engine = Recorder()
+    config = {'llm_service': service, 'enable_semantic_cache': True, 'observability_engine': engine,
+              'model_price_table': {'m1': PRICES['small']}}
+    state = Answer().run({'tenant_id': 't1'}, config)
+    assert state['cumulative_tokens_used'] == 1500 and engine.total('e2a.llm.tokens') == 1500
+    state = Answer().run({'tenant_id': 't1', 'cumulative_tokens_used': 40}, config)
+    assert state['response']['cached_semantic_hit'] and state['response']['text'] == 'due: 5'
+    assert state['cumulative_tokens_used'] == 40 and state['response']['metadata']['tokens_used'] == 0
+    assert engine.total('e2a.llm.tokens') == 1500 and engine.total('e2a.llm.cost_usd') == pytest.approx(SMALL_COST)
+    assert service.stored['usage']['input_tokens'] == 1000 and service.stored['metadata']['tokens_used'] == 1500
+
+
+def test_e2a_091_an_entry_stored_before_the_upgrade_is_masked_when_it_is_used():
+    service = Cached()
+    service.stored = {'status': 'SUCCESS', 'text': 'x', 'structured_output': {'ssn': SSN}}
+    out = infer(service, {'enable_semantic_cache': True})
+    assert out['cached_semantic_hit'] and SSN not in json.dumps(out) and service.stored['structured_output'] == {'ssn': SSN}
+
+
