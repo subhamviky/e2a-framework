@@ -450,7 +450,7 @@ report['ignored_keys']                                      # ['C-88'] when the 
 - The index must declare `supports_change_numbers = True` and implement `apply_change()`, which compares and writes in one atomic step for each document. Without it, a document with a number lands in `failed_keys`. `InMemoryVectorIndex` in `e2a_inmemory_adapters` is the reference: one lock, and per document the last number and whether it was a deletion.
 - Without a number, everything works as before. Do not mix numbered and unnumbered events for one document.
 
-**Which model filled the index (v1.25.0).** An index with a `description_scope` stores the embedding model and the dimensions. The first `ingest()` into an empty index writes them. If the configured model differs, `RAGPipeline(...)`, `retrieve()` and `ingest()` refuse with a `ValueError`: fill a new index with the new model, then switch. An index that was filled earlier has no entry and gives one warning in the log.
+**Which model filled the index (v1.25.0).** An index with a `description_scope` stores the embedding model and the dimensions. The first `ingest()` into an empty index writes them, once the model has embedded a document. If the configured model differs, `RAGPipeline(...)`, `retrieve()` and `ingest()` refuse with a `ValueError`: fill a new index with the new model, then switch. An index that was filled earlier has no entry and gives one warning in the log.
 
 **Candidates for a reranker (v1.25.0).** With a bound `reranker`, the search returns `rag_candidates` passages (default 20) to choose from, and the answer is still cut to `rerank_top_n`, else `top_k`. More candidates cost time and, with some services, money. Without a reranker the setting is not used.
 
@@ -1039,7 +1039,7 @@ class ReleaseGate(ProjectReleaseGate):
 | `grounded` | `evaluate_answer` of the gate's `rag_pipeline` scores at least the value; `NaN` (nothing was measured) fails |
 | `trajectory` | `tools_required`, `tools_forbidden`, `tools_order`, `max_tool_calls`, `args`, `steps_required` |
 
-The lowest check decides the score, and the reasons appear in the gate report. `eval_trials` (default 1) runs each case several times and reports the mean, the minimum, the spread and pass@k. A case with `"critical": true` (v1.25.0) must pass in every trial, else the gate fails whatever the average is; use it for tenant separation, refusals and amounts. The report lists every case that did not pass under `failed_cases`. With a real model set `eval_trials` to 3 or more, so that one lucky run does not decide. Each result says what produced it: `evidence_kind` (wiring, quality, live), the profile and the model.
+The lowest check decides the score, and the reasons appear in the gate report. `eval_trials` (default 1) runs each case several times and reports the mean, the minimum, the spread and pass@k. A case with `"critical": true` (v1.25.0) must pass in every trial, else the gate fails whatever the average is; use it for tenant separation, refusals and amounts. The report lists every case that did not pass under `failed_cases`; a gate with its own `_run_rag_eval` sets `evidence['failed_cases']` itself. With a real model set `eval_trials` to 3 or more, so that one lucky run does not decide. Each result says what produced it: `evidence_kind` (wiring, quality, live), the profile and the model.
 
 ### 2.21.3 Online evaluation
 

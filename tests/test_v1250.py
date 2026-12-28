@@ -319,6 +319,50 @@ def test_e2a_063_a_stream_that_its_reader_leaves_does_not_block_the_circuit():
     assert stream(service) == ['fine'] and service.inflight == 0
 
 
+def test_e2a_063_a_running_stream_does_not_block_the_other_calls_after_an_outage():
+    config = {'circuit_failure_threshold': 3, 'circuit_reset_seconds': 0.0, 'llm_max_retries': 0, 'dlp_enabled': False}
+    service = Service(answer={'text': 'ok'}, streams=[[CUT], [CUT], [CUT], ['a', CUT]], config=config)
+    for _ in range(3):
+        with pytest.raises(ConnectionError):
+            stream(service)
+
+    async def both():
+        pieces = service.process_inference_stream(ASK, tenant_id='t1')
+        assert await anext(pieces) == 'a'                   # the trial call: the service answers again
+        assert service._resilience.breaker.state == 'half_open' and service._resilience.breaker.allow()
+        service._resilience.breaker.release()
+        with pytest.raises(ConnectionError):                # it fails later: that counts, the circuit stays open
+            await anext(pieces)
+        assert service._resilience.breaker._failures == 4
+        return await service.process_inference(ASK, tenant_id='t1')
+    assert asyncio.run(both())['status'] == 'SUCCESS'
+
+
+@pytest.mark.parametrize('ending', ['throttled', 'cancelled'])
+def test_a_normal_trial_call_without_a_verdict_does_not_block_the_circuit(ending):
+    class Throttled(Exception):
+        status_code = 429
+
+    class Slow(Service):
+        async def _dispatch_upstream_call(self, *args, **kwargs):
+            if self.answer == 'slow':
+                await asyncio.sleep(5)
+            return await super()._dispatch_upstream_call(*args, **{**dict.fromkeys(
+                ('messages', 'model_id', 'temperature', 'max_tokens', 'tools', 'stop_sequences', 'cache_handle', 'config')),
+                **kwargs})
+    service = Slow(answer=CUT, config={'circuit_failure_threshold': 1, 'circuit_reset_seconds': 0.0, 'llm_max_retries': 0})
+    assert infer(service)['status'] == 'FAILED'
+    if ending == 'throttled':
+        service.answer = Throttled('slow down')
+        assert infer(service)['error_kind'] == 'throttled'
+    else:
+        service.answer = 'slow'
+        with pytest.raises(asyncio.TimeoutError):
+            asyncio.run(asyncio.wait_for(service.process_inference(ASK, tenant_id='t1'), 0.02))
+    service.answer = {'text': 'ok'}
+    assert infer(service)['status'] == 'SUCCESS'
+
+
 def test_e2a_063_a_cancelled_probe_does_not_block_the_circuit():
     service = Service(answer=CUT, config={'circuit_failure_threshold': 1, 'circuit_reset_seconds': 0.0,
                                           'llm_max_retries': 0})
@@ -482,6 +526,21 @@ def test_e2a_065_a_pipeline_that_searches_itself_has_to_declare_the_filter():
     assert hit['filter'] == SearchFilter(equals={'a': 1})
 
 
+def test_e2a_065_a_pipeline_that_passes_the_filter_on_needs_an_index_that_filters():
+    class Swallows(OldIndex):
+        def search(self, namespace, query_text, query_vector, top_k, **kwargs): return ['all']
+
+    class Logs(Retrieval):
+        supports_filter = True
+
+        def _search_index(self, *args, **kwargs): return super()._search_index(*args, **kwargs)
+    with pytest.raises(FilterNotSupported, match='Swallows'):
+        Logs(Swallows()).retrieve('terms', tenant_id='t1', filter={'department': 'hr'})
+    index = InMemoryVectorIndex()
+    Indexing(index).ingest(DOCS, tenant_id='t1')
+    assert ids(Logs(index).retrieve('terms', tenant_id='t1', filter={'department': 'hr'})) == ['h1', 'h2']
+
+
 @pytest.mark.parametrize('wanted', [{}, {'department': None}, {'department': []}, {'a b': 1}, {"x' or 1": 1}, {'a': {'b': 1}},
                                     'department', {'a': float('nan')}])
 def test_e2a_065_an_unclear_filter_is_refused(wanted):
@@ -573,6 +632,16 @@ def test_emp_039_another_model_on_a_filled_index_is_refused(caplog):
         with pytest.raises(ValueError, match="embedding_model 'emb-1', not 'emb-2'"):
             start()
     assert caplog.records == []
+
+
+def test_emp_039_a_model_that_cannot_embed_does_not_claim_the_empty_index():
+    class Misspelled(Model):
+        def embed_documents(self, texts): raise RuntimeError('no such model')
+    index = InMemoryVectorIndex()
+    assert len(Indexing(index, Misspelled('emb-l')).ingest(DOCS, tenant_id='t1')['failed_keys']) == len(DOCS)
+    assert index.is_empty() and index.read_description() is None
+    assert both(index).ingest(DOCS, tenant_id='t1')['indexed'] == len(DOCS)
+    assert index.read_description()['embedding_model'] == 'emb-1'
 
 
 def test_emp_039_a_filled_index_without_a_description_gives_one_warning(caplog):
@@ -679,3 +748,28 @@ def test_e2a_073_without_the_mark_the_result_is_the_same_and_the_report_lists_th
 def test_e2a_073_a_misspelled_mark_is_not_ignored(tmp_path):
     report = gate(tmp_path, CASES + [{'id': 'leak', 'critical': 'yes'}], {})
     assert report['status'] == 'FAILED' and 'critical must be true or false' in report['error']
+
+
+@pytest.mark.parametrize('scores, status', [([float('nan')], 'FAILED'), ([1.0], 'SUCCESS')])
+def test_e2a_073_nan_is_no_pass(tmp_path, scores, status):
+    assert gate(tmp_path, CASES + [{'id': 'leak', 'critical': True}], {'leak': scores})['status'] == status
+
+
+def test_e2a_073_a_critical_case_that_was_never_scored_fails_the_gate(tmp_path):
+    class Own(ProjectReleaseGate):
+        def _run_rag_eval(self, config, **kwargs): return 0.95
+
+    class Reports(ProjectReleaseGate):
+        def _run_rag_eval(self, config, **kwargs):
+            self.evidence['failed_cases'] = []
+            return 0.95
+
+    def run(made, text):
+        (tmp_path / 'evals' / 'golden.json').write_text(text)
+        return made(root=tmp_path, run_tests=False).run_pipeline({'release_gate_allow_missing_evals': True})
+    (tmp_path / 'evals').mkdir()
+    (tmp_path / 'src').mkdir()
+    marked = json.dumps(CASES + [{'id': 'leak', 'critical': True}])
+    report = run(Own, marked)
+    assert report['status'] == 'FAILED' and 'leak (no result' in report['error']
+    assert run(Reports, marked)['status'] == run(Own, json.dumps(CASES))['status'] == run(Own, '{"own": 1}')['status'] == 'SUCCESS'

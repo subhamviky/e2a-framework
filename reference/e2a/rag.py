@@ -346,9 +346,13 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
         own_search = getattr(self._search_index, '__func__', None) is not BaseRAGPipeline._search_index
         searcher, method = (self, '_search_index') if own_search else (self.vector_index, 'search')
         if searcher is not None and not _filters(searcher, method):
-            raise FilterNotSupported(f'{type(searcher).__name__} does not declare that its {method}() filters '
-                                     f'(supports_filter = True in the class that defines it), so the filter was '
-                                     f'refused, not ignored')
+            raise self.__unfiltered(searcher, method)
+
+    @staticmethod
+    def __unfiltered(searcher: Any, method: str) -> FilterNotSupported:
+        return FilterNotSupported(f'{type(searcher).__name__} does not declare that its {method}() filters '
+                                  f'(supports_filter = True in the class that defines it), so the filter was '
+                                  f'refused, not ignored')
  
     def evaluate_answer(self, answer: str, retrieved: Optional[List[dict]] = None,
                         config: Dict[str, Any] = None, **kwargs) -> float:
@@ -369,6 +373,8 @@ class BaseRAGPipeline(ABC, _PropagationMixin):
             raise ValueError(f'{type(self).__name__} has no embedding_model, so it cannot search '
                              f'{type(self.vector_index).__name__} by meaning: set embedding_model, implement _embed_query, or declare '
                              'keyword_search = True on an index that can search by keyword alone')
+        if kwargs.get('filter') is not None and not _filters(self.vector_index, 'search'):
+            raise self.__unfiltered(self.vector_index, 'search')     # a pipeline that declared it, and passed it on
         return self.vector_index.search(f'{self.namespace_prefix}_{tenant_id}', query_text, query_vector,
                                         int(kwargs.get('top_k', resolve_config('rag_top_k', config, kwargs))),
                                         **({'filter': kwargs['filter']} if kwargs.get('filter') is not None else {}))
@@ -462,7 +468,7 @@ class BaseIndexingPipeline(ABC, _PropagationMixin):
         common = dict(correlation_id=correlation_id, io_config=io_config,
                       tenant_id=tenant_id, message_log=message_log)
         if self.vector_index is not None and self.embedding_model is not None:
-            _check_description_once(self, f'{self.namespace_prefix}_{tenant_id}', write=True)
+            _check_description_once(self, f'{self.namespace_prefix}_{tenant_id}', write=False)
         indexed = deleted = 0
         ignored: List[Any] = []
         for doc in documents:
@@ -486,6 +492,9 @@ class BaseIndexingPipeline(ABC, _PropagationMixin):
                                                 **common, **kwargs)
                     if len(vectors) != len(chunks):
                         raise ValueError('embedding count != chunk count')
+                    if vectors and self.vector_index is not None and self.embedding_model is not None:
+                        # only now: a model that cannot embed must not become the model of an empty index
+                        _check_description_once(self, f'{self.namespace_prefix}_{tenant_id}', write=True)
                     if number is not None and not self._apply_change(doc_id, number, chunks, vectors, config, **common, **kwargs):
                         ignored.append(doc_id)
                         continue

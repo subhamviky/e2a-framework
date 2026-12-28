@@ -584,6 +584,9 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                         raise
 
                 piece = await self._resilience.call(_open, deadline=deadline, settle_success=False, **rules)
+                # The dependency answered. The trial of a half-open circuit is given back now, else every
+                # other call is refused for as long as this stream runs. Its end still gives the verdict.
+                self._resilience.breaker.release()
                 try:
                     while isinstance(piece, str):
                         if deadline and deadline.expired():

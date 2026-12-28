@@ -31,7 +31,8 @@ v1.9.0 (hub design note EV-01):
 v1.25.0 (E2A-073): a case with `"critical": true` must pass in every trial, whatever the average is;
 else the status is FAILED. A case passes when its outcome says so (every check of `expect`, or
 the case's `threshold`); a plain score without a threshold passes at 1.0. The report lists every
-case that did not pass in all trials under evidence.failed_cases, critical or not. With a real
+case that did not pass in all trials under evidence.failed_cases, critical or not. A gate that
+replaces _run_rag_eval sets it itself; without it each critical case counts as failed. With a real
 model set eval_trials above 1, so that one lucky run does not decide.
 
     python -m e2a.release [--root .] [--skip-tests] [--allow-missing-evals] [--report release-gate-report.json]
@@ -202,6 +203,13 @@ class ProjectReleaseGate(BasePipeline):
         return sum(r['score'] for r in rows) / len(rows)
 
     def _failed_critical_cases(self) -> List[str]:
+        if 'failed_cases' not in self.evidence:      # a gate with its own _run_rag_eval: the mark must not be silent
+            try:
+                cases = load_cases(self.root / self.evaluation_set)
+            except ValueError:                       # no such file, or a format of its own without marks
+                return []
+            return [f"{case.get('id', number)} (no result: _run_rag_eval must set evidence['failed_cases'])"
+                    for number, case in enumerate(cases, 1) if case.get('critical')]
         return [f"{f['case']} ({f['passed_trials']} of {f['trials']} trials passed"
                 + (f": {'; '.join(f['reasons'])}" if f['reasons'] else '') + ')'
                 for f in self.evidence.get('failed_cases', []) if f['critical']]

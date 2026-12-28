@@ -16,7 +16,7 @@ All notable changes to the E2A framework documents and reference code.
 
 **Model calls and tools**
 
-- **A stream is retried until its first piece is shown (E2A-063). Behaviour change.** After that, never. The circuit breaker now counts streams, and the deadline bounds the wait for each piece.
+- **A stream is retried until its first piece is shown (E2A-063). Behaviour change.** After that, never. The circuit breaker now counts streams (a running one does not hold up the trial call after an outage), and the deadline bounds the wait for each piece.
 - **A stream can end with its result (E2A-063).** `process_inference_stream(include_result=True)` yields one dict at the end, with tool calls, stop reason, usage and cost. Without the option callers get only text, as before.
 - **The circuit breaker no longer gets stuck.** When the one trial call after an outage was cancelled or throttled, every later call was refused.
 - **Cached tokens have their own price (EMP-025). Behaviour change.** `model_price_table` takes `cache_write_per_mtok`. A missing cache price is now the input price; it was zero. `Usage.total_tokens` includes cached tokens.
@@ -26,7 +26,7 @@ All notable changes to the E2A framework documents and reference code.
 
 **Evaluation and documentation**
 
-- **A critical case must pass (E2A-073).** One case that failed with "tenant leak" disappeared in an average of 0.9. A case with `"critical": true` must pass in every trial, else the release gate fails. The report lists each case that did not pass.
+- **A critical case must pass (E2A-073).** One case that failed with "tenant leak" disappeared in an average of 0.9. A case with `"critical": true` must pass in every trial, else the release gate fails. A gate with its own `_run_rag_eval` sets `evidence['failed_cases']` (an empty list when all passed), else each marked case counts as failed. The report lists each case that did not pass.
 - **Every public class and method has a description (E2A-080),** so an editor shows help. A test keeps it so.
 
 Nothing of this was tried in a real cloud account. The tests use in-memory stand-ins.
