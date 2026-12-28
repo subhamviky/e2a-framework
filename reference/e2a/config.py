@@ -112,7 +112,8 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('admission_throttle_decay', 'E2A_ADMISSION_THROTTLE_DECAY', 0.5, float, 'LLM service', 'v1.6.1: a provider throttle multiplies the pod admission share by this'),
     _k('admission_throttle_floor', 'E2A_ADMISSION_THROTTLE_FLOOR', 0.1, float, 'LLM service', 'v1.6.1: the lowest admission share after throttles'),
     _k('admission_recovery_seconds', 'E2A_ADMISSION_RECOVERY_SECONDS', 60.0, float, 'LLM service', 'v1.6.1: seconds for the share to recover linearly to 1 after a throttle'),
-    _k('guardrail_fields', 'GUARDRAIL_FIELDS', ['query'], _to_json_list, 'Governance', 'v1.6.1: ManagedGuardrailStage — state fields the classifier screens'),
+    _k('guardrail_fields', 'GUARDRAIL_FIELDS', ['query'], _to_json_list, 'Governance', 'v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.26.0 every text of the state is screened)'),
+    _k('guardrail_trusted_fields', 'GUARDRAIL_TRUSTED_FIELDS', [], _to_json_list, 'Governance', 'v1.26.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"]'),
     _k('guardrail_fail_open', 'GUARDRAIL_FAIL_OPEN', False, _to_bool, 'Governance', 'v1.6.1: true lets a request through when the classifier cannot answer (default: refuse)'),
     _k('adaptive_model_calls', 'ADAPTIVE_MODEL_CALLS', 4, int, 'Adaptive', 'Per-turn limit for model_calls'),
     _k('adaptive_tool_calls', 'ADAPTIVE_TOOL_CALLS', 8, int, 'Adaptive', 'Per-turn limit for tool_calls'),
@@ -161,7 +162,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('strict_mode', 'VALIDATION_STRICT_MODE', True, _to_bool, 'Validation', 'BaseValidationService.validate()'),
     # -- Agents --
     _k('min_confidence', 'MIN_CONFIDENCE', 0.85, float, 'Agents', 'BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold'),
-    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
+    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
     _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
     _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),

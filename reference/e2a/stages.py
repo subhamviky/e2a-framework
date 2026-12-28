@@ -11,7 +11,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Pattern, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Pattern, Sequence, Tuple
 
 from .config import resolve_config
 from .core import DehydrationInterrupt, NFRViolationError
@@ -211,6 +211,43 @@ def _children(value: Any) -> Optional[Mapping]:
     return {name: getattr(value, name, None) for name in names} if isinstance(names, (list, dict)) else None
 
 
+def _trusted_paths(names: Iterable[str], setting: str) -> frozenset:
+    if isinstance(names, str):
+        raise TypeError(f"{setting} is a list of field names, for example ['policy_text']")
+    return frozenset(tuple(name.split('.')) for name in names)
+
+
+def _state_texts(state, ctx, messages, trusted) -> Iterator[Tuple[Tuple[str, ...], str]]:
+    """(path, text) for every text that a request brings in: nested ones too, and field names with spaces.
+    Without the trusted paths, the framework's records of the run, identifiers without spaces, and what an
+    earlier agent of the same run answered."""
+    skipped = _RUN_RECORDS
+    if any(entry.get('event') == 'agent_run_complete' for entry in messages or ()) or (
+            getattr(ctx, 'trace', None) or {}).get('resumed_from'):
+        skipped = _RUN_RECORDS | {'response', 'errors'}      # an agent of this run wrote them
+    todo, seen = [((), state)], set()
+    while todo:
+        path, value = todo.pop()
+        if path in trusted or (len(path) == 1 and path[0] in skipped):
+            continue
+        if isinstance(value, str):
+            if path[0] not in _IDENTIFIERS or re.search(r'\s', value):
+                yield path, value
+            continue
+        if id(value) in seen:                        # a state may hold a loop
+            continue
+        children = _children(value)
+        if children is not None:
+            seen.add(id(value))
+            for name in children:
+                if isinstance(name, str) and re.search(r'\s', name):
+                    yield path + ('(field name)',), name
+            todo.extend((path + (str(name),), item) for name, item in reversed(list(children.items())))
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            seen.add(id(value))
+            todo.extend((path, item) for item in reversed(list(value)))
+
+
 class FirewallStage(IngressStage):
     """Semantic firewall: refuses prompt-injection patterns, and masks sensitive data and refuses over-long
     input before any prompt is built.
@@ -230,43 +267,18 @@ class FirewallStage(IngressStage):
     def __init__(self, injection_patterns: Iterable[str] = (), redactions: Sequence[Redaction] = (),
                  fields: Sequence[str] = ('query',), max_chars: Optional[int] = None,
                  trusted_fields: Iterable[str] = ()) -> None:
-        if isinstance(trusted_fields, str):
-            raise TypeError("trusted_fields is a list of field names, for example ['policy_text']")
+        self._trusted = _trusted_paths(trusted_fields, 'trusted_fields')
         self.patterns = [re.compile(p, re.I) for p in injection_patterns]
         self.redactions, self.fields, self.max_chars = list(redactions), tuple(fields), max_chars
         self.trusted_fields = tuple(trusted_fields)
-        self._trusted = {tuple(name.split('.')) for name in self.trusted_fields}
 
     def _injected(self, state, ctx, messages) -> Optional[str]:
         """The path of the first text that matches an injection pattern."""
         if not self.patterns:
             return None
-        skipped = _RUN_RECORDS
-        if any(entry.get('event') == 'agent_run_complete' for entry in messages or ()) or (
-                getattr(ctx, 'trace', None) or {}).get('resumed_from'):
-            skipped = _RUN_RECORDS | {'response', 'errors'}      # an agent of this run wrote them
-        todo, seen = [((), state)], set()
-        while todo:
-            path, value = todo.pop()
-            if path in self._trusted or (len(path) == 1 and path[0] in skipped):
-                continue
-            if isinstance(value, str):
-                identifier = path[0] in _IDENTIFIERS and not re.search(r'\s', value)
-                if not identifier and any(p.search(value) for p in self.patterns):
-                    return '.'.join(path)
-                continue
-            if id(value) in seen:                        # a state may hold a loop
-                continue
-            children = _children(value)
-            if children is not None:
-                seen.add(id(value))
-                names = [name for name in children if isinstance(name, str) and re.search(r'\s', name)]
-                if any(p.search(name) for name in names for p in self.patterns):
-                    return '.'.join(path + ('(field name)',))
-                todo.extend((path + (str(name),), item) for name, item in reversed(list(children.items())))
-            elif isinstance(value, (list, tuple, set, frozenset)):
-                seen.add(id(value))
-                todo.extend((path, item) for item in reversed(list(value)))
+        for path, text in _state_texts(state, ctx, messages, self._trusted):
+            if any(p.search(text) for p in self.patterns):
+                return '.'.join(path)
         return None
 
     def check(self, state, ctx, messages):
@@ -325,10 +337,15 @@ class ManagedGuardrailStage(IngressStage):
 
     A subclass implements only _screen(text, ctx) -> GuardrailVerdict; which service it asks
     is the provider layer's business. E2A owns the rules, the same for every classifier:
-    * the fields screened are `guardrail_fields`;
+    * EVERY text of the state is screened, nested ones too (v1.26.0, E2A-088), as FirewallStage does,
+      because any of them can reach a prompt or a tool. Each different text is one call of the
+      classifier; texts without a letter (amounts, dates) are not sent;
+    * `guardrail_trusted_fields` are not screened, for example a policy document of your own:
+      ['policy_text', 'mail.signature']. A dot goes one level down (through lists too);
     * a block is FirewallRefusal (callers and tests see one type, whoever screened);
     * a classifier error fails CLOSED (FirewallRefusal) unless `guardrail_fail_open`;
-    * a sanitized text replaces the field, and is logged as guardrail_masked."""
+    * a sanitized text replaces the field, and is logged as guardrail_masked, but only in
+      `guardrail_fields` (default: query). Elsewhere it is business data, which stays as it is."""
     name = 'managed_guardrail'
     phase = 'screen'
     capabilities = frozenset({'guardrails'})
@@ -337,6 +354,8 @@ class ManagedGuardrailStage(IngressStage):
                  fail_open: Optional[bool] = None) -> None:
         self.config = dict(config or {})
         self.fields = list(resolve_config('guardrail_fields', self.config))
+        trusted = resolve_config('guardrail_trusted_fields', self.config) or ()
+        self._trusted, self.trusted_fields = _trusted_paths(trusted, 'guardrail_trusted_fields'), tuple(trusted)
         self.fail_open = bool(resolve_config('guardrail_fail_open', self.config)) if fail_open is None else fail_open
         self._client = client
 
@@ -381,16 +400,22 @@ class ManagedGuardrailStage(IngressStage):
         return verdict.sanitized if verdict.sanitized is not None else text
 
     def check(self, state, ctx, messages):
-        """Screen each of the configured fields. A blocked text raises FirewallRefusal; a masked one replaces the
-        field."""
+        """Screen every text of the state. A blocked text raises FirewallRefusal; a masked one replaces the field
+        when the field is one of guardrail_fields."""
+        done = set()
         for name in self.fields:
             value = state.get(name)
             if not isinstance(value, str) or not value:
                 continue
             screened = self.screen_text(value, ctx, messages)
+            done.update((value, screened))
             if screened != value:
                 state[name] = screened
                 messages.info('guardrail_masked', stage=self.name, field=name)
+        for _, text in _state_texts(state, ctx, messages, self._trusted):
+            if text not in done and any(c.isalpha() for c in text):
+                done.add(text)
+                self.screen_text(text, ctx, messages)
         return state
 
 

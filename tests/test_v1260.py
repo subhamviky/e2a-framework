@@ -232,3 +232,43 @@ def test_e2a_091_an_entry_stored_before_the_upgrade_is_masked_when_it_is_used():
     assert out['cached_semantic_hit'] and SSN not in json.dumps(out) and service.stored['structured_output'] == {'ssn': SSN}
 
 
+# ------------------------------------------------------------------ the classifier (E2A-088)
+class Classifier(ManagedGuardrailStage):
+    def _screen(self, text, ctx):
+        self.__dict__.setdefault('asked', []).append(text)
+        if 'boom' in text:
+            raise RuntimeError('classifier down')
+        return GuardrailVerdict('attack' not in text, ['prompt_attack'], sanitized=text.replace('4111', '****'))
+
+
+@pytest.mark.parametrize('config', [{}, {'guardrail_fields': ['query', 'note']}])
+@pytest.mark.parametrize('field, value', [
+    ('query', 'attack'), ('email_body', 'an attack'), ('email', {'headers': {}, 'body': 'an attack'}),
+    ('lines', [{'text': 'ok'}, {'text': 'an attack'}]), ('extra', {'an attack': 1}), ('response', 'an attack')])
+def test_e2a_088_every_text_is_screened(config, field, value):
+    with pytest.raises(FirewallRefusal, match='prompt_attack'):
+        Classifier(config).check({'query': 'What is due?', field: value}, None, MessageLog())
+    with pytest.raises(FirewallRefusal, match='unavailable'):
+        Classifier(config).check({'query': 'hi', 'mail': {'body': 'boom'}}, None, MessageLog())
+
+
+def test_e2a_088_masking_stays_with_the_named_fields():
+    state = {'query': 'card 4111', 'note': 'card 4111 b', 'order': {'card': '4111 c'}}
+    assert Classifier().check(dict(state), None, MessageLog()) == {**state, 'query': 'card ****'}
+    named = Classifier({'guardrail_fields': ['note']}).check(dict(state), None, MessageLog())
+    assert named == {**state, 'note': 'card **** b'}
+
+
+def test_e2a_088_trusted_fields_and_what_is_not_sent():
+    stage = Classifier({'guardrail_trusted_fields': ['policy_text', 'mail.signature']})
+    state = {'query': 'hi', 'again': 'hi', 'policy_text': 'attack', 'mail': {'signature': 'attack', 'body': 'ok'},
+             'tenant_id': 'attack-7', 'trajectory': [{'args': {'x': 'attack'}}], 'amount': '12.50', 'due': '2026-12-28'}
+    assert stage.check(dict(state), None, MessageLog()) == state
+    assert sorted(stage.asked) == ['hi', 'ok']            # one call for each different text
+    with pytest.raises(TypeError, match='guardrail_trusted_fields'):
+        Classifier({'guardrail_trusted_fields': 'policy_text'})
+
+
+# ------------------------------------------------------------------ documents (E2A-092)
+def test_e2a_092_the_environment_example_is_generated_from_the_registry():
+    assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == env_example()
