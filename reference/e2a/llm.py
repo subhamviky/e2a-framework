@@ -25,6 +25,7 @@ from .llm_types import ModelResult, Usage
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
 from .config import is_set, resolve_config
+from .observability import open_span
 from .resilience import ResiliencePolicy
 from ._propagation import _PropagationMixin
  
@@ -194,16 +195,28 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         cfg = {**self._config, **(config or {})}
         failed_keys = failed_keys if failed_keys is not None else []
         failed_before = len(failed_keys)
-        payload = await self.__infer(messages, config, correlation_id, io_config, idempotency_key, tenant_id,
-                                     message_log, failed_keys, deadline, **kwargs)
-        if route_depth == 0 and payload.get('status') in ('FAILED', 'REFUSED'):
-            routed = await self.__route(payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
-                                        tenant_id, message_log, failed_keys, deadline, kwargs)
-            if routed is not None:
-                del failed_keys[failed_before:]          # the routed answer stands: no failed key
-                payload = routed
-        self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx)
-        return payload
+        with self.__model_span(cfg, kwargs, tenant_id, correlation_id, telemetry_ctx) as span:
+            payload = await self.__infer(messages, config, correlation_id, io_config, idempotency_key, tenant_id,
+                                         message_log, failed_keys, deadline, **kwargs)
+            if route_depth == 0 and payload.get('status') in ('FAILED', 'REFUSED'):
+                routed = await self.__route(payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
+                                            tenant_id, message_log, failed_keys, deadline, kwargs)
+                if routed is not None:
+                    del failed_keys[failed_before:]          # the routed answer stands: no failed key
+                    payload = routed
+            span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
+            if payload.get('status') == 'FAILED':
+                span.record_error(str(payload.get('error_type')), payload.get('error'))
+            return payload
+
+    def __model_span(self, cfg, kwargs, tenant_id, correlation_id, telemetry_ctx, stream=False) -> open_span:
+        """v1.25.0: the span of one model call; retries and a routed second call are inside it."""
+        model = self._resolve_param('model_id', cfg, kwargs)
+        return open_span(cfg.get('observability_engine'), 'model', f'chat {model}', {
+            'gen_ai.operation.name': 'chat', 'gen_ai.provider.name': getattr(self, 'provider', None),
+            'gen_ai.request.model': model, 'e2a.stream': stream or None, 'e2a.tenant_id': tenant_id,
+            'e2a.correlation_id': correlation_id, 'e2a.agent': telemetry_ctx.get('agent'),
+            'e2a.workflow_step': telemetry_ctx.get('step')})
 
     async def __route(self, payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
                       tenant_id, message_log, failed_keys, deadline, kwargs):
@@ -233,7 +246,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             return None                                     # first matching route only
         return None
 
-    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx):
+    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx) -> Dict[str, Any]:
         usage = payload.get('usage') or {}
         model = self._resolve_param('model_id', cfg, kwargs)
         attributes = {
@@ -263,13 +276,15 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                     + cached('read') + cached('write')) / 1e6
             payload['cost_usd'] = round(cost, 8)
             attributes['e2a.cost_usd'] = payload['cost_usd']
-        self._record_telemetry({k: v for k, v in attributes.items() if v is not None}, cfg)
+        attributes = {k: v for k, v in attributes.items() if v is not None}
+        self._record_telemetry(attributes, cfg)
+        return attributes
 
     def _record_telemetry(self, attributes: Dict[str, Any], config: Dict[str, Any]) -> None:
         """Hook (v1.6.1): enrich the active OpenTelemetry span (when the OpenTelemetry API is
         installed and a span is recording; the vendors' SDK instrumentation creates it) and
         pass the attributes to a bound observability engine's record_inference(). E2A adds
-        tenant, correlation, agent, step, refusal or fallback and cost; it emits no spans."""
+        tenant, correlation, agent, step, refusal or fallback and cost."""
         engine = (config or {}).get('observability_engine')
         if engine is not None and callable(getattr(engine, 'record_inference', None)):
             engine.record_inference(dict(attributes))

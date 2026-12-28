@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .config import E2A_CONFIG, resolve_config
 from .core import Deadline, PhysicalOutcome
+from .observability import open_span
 from .resilience import run_sync, _await_bridge, _on_bridge
 from .stages import ToolRefusal
 
@@ -187,19 +188,27 @@ class _Access:
     def _attempt(self, name, payload):
         started = time.time()
         result = {}
-        try:
-            yield result
-        except ToolDenied:
-            self._record(name, payload, 'DENIED', 'DENIED', started)
-            raise
-        except asyncio.CancelledError:
-            self._record(name, payload, 'UNKNOWN' if self.material else 'NOT_COMMITTED', 'CANCELLED', started)
-            raise
-        except Exception as error:
-            self._record(name, payload, 'ERROR', type(error).__name__, started)
-            raise
-        self.outcomes.append(PhysicalOutcome(result['outcome']))
-        self._record(name, payload, PhysicalOutcome(result['outcome']).value, str(result.get('status', '')), started)
+        with open_span(self._config.get('observability_engine'), 'tool', f'execute_tool {name}', {
+                'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': name,
+                'e2a.tool.access': 'modify' if self.material else 'read', 'e2a.tenant_id': self._ctx.tenant_id,
+                'e2a.correlation_id': self._ctx.correlation_id}) as span:
+            try:
+                yield result, span
+            except ToolDenied:
+                self._record(name, payload, 'DENIED', 'DENIED', started)
+                raise
+            except asyncio.CancelledError:
+                self._record(name, payload, 'UNKNOWN' if self.material else 'NOT_COMMITTED', 'CANCELLED', started)
+                raise
+            except Exception as error:
+                self._record(name, payload, 'ERROR', type(error).__name__, started)
+                raise
+            outcome, status = PhysicalOutcome(result['outcome']), str(result.get('status', ''))
+            self.outcomes.append(outcome)
+            self._record(name, payload, outcome.value, status, started)
+            span.set_attributes({'e2a.outcome': outcome.value, 'e2a.status': status or None})
+            if result.get('physical_success') is False or outcome is PhysicalOutcome.UNKNOWN:
+                span.record_error(status or outcome.value, str(result['error']) if result.get('error') else None)
 
     def _prepare_call(self, name, payload):
         if name not in self._tools:
@@ -222,7 +231,7 @@ class _Access:
         return tool, timeout
 
     @contextmanager
-    def _transport(self, name, result):
+    def _transport(self, name, result, span):
         try:
             yield
         except (PermissionError, ValueError, KeyError):
@@ -230,6 +239,7 @@ class _Access:
         except Exception as error:
             outcome = PhysicalOutcome.UNKNOWN if self.material else PhysicalOutcome.NOT_COMMITTED
             result.update(status='ERROR', physical_success=False, outcome=outcome, error=str(error))
+            span.record_error(type(error).__name__, str(error))
         if self.material:
             result['outcome'] = PhysicalOutcome(result.get('outcome') or (
                 PhysicalOutcome.COMMITTED if result.get('physical_success') else PhysicalOutcome.NOT_COMMITTED))
@@ -241,11 +251,11 @@ class _Access:
     def _call(self, name, payload, **kwargs):
         if self._authorize is not None:
             payload = deepcopy(dict(payload))
-        with self._attempt(name, payload) as result:
+        with self._attempt(name, payload) as (result, span):
             tool, timeout = self._prepare_call(name, payload)
             if _on_bridge():
                 raise RuntimeError('use await access.acall on the bridge loop')
-            with self._transport(name, result):
+            with self._transport(name, result, span):
                 result.update(run_sync(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
                                        timeout=timeout))
             return result
@@ -253,9 +263,9 @@ class _Access:
     async def _acall(self, name, payload, **kwargs):
         if self._authorize is not None:
             payload = deepcopy(dict(payload))
-        with self._attempt(name, payload) as result:
+        with self._attempt(name, payload) as (result, span):
             tool, timeout = self._prepare_call(name, payload)
-            with self._transport(name, result):
+            with self._transport(name, result, span):
                 result.update(await _await_bridge(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
                                                   timeout))
             return result

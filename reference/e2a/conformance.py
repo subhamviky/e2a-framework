@@ -14,7 +14,8 @@ subclass implements them) and private methods (the framework owns them).
                  and was removed in v1.3 (get_endpoint -> _get_endpoint).
 
 The rule sets are read from the e2a classes themselves, so they follow the framework:
-framework-owned = the public, non-abstract methods of an e2a class; hooks = its
+framework-owned = the public, non-abstract methods of an e2a class, without the optional
+port methods an adapter may implement (v1.25.0, such as BaseObservability.span); hooks = its
 single-underscore methods.
 
     python -m e2a.conformance src/ [--lenient] [--quiet]    exit 1 on an error
@@ -49,7 +50,7 @@ class Finding:
 @dataclass(frozen=True)
 class _FrameworkClass:
     owned: frozenset          # framework-owned public methods (overriding them breaks R1)
-    abstract_public: frozenset
+    abstract_public: frozenset     # and the optional port methods
     private: frozenset        # '__name' methods
     hooks: frozenset          # '_name' methods
     attributes: frozenset     # public data attributes (stages, tool_policy, ...): set by subclasses
@@ -62,7 +63,7 @@ def _framework_classes() -> Dict[str, _FrameworkClass]:
         cls = getattr(e2a, name)
         if not inspect.isclass(cls) or not cls.__module__.startswith('e2a.'):
             continue
-        owned, abstract, private, hooks, attributes = set(), set(), set(), set(), set()
+        owned, abstract, optional, private, hooks, attributes = set(), set(), set(), set(), set(), set()
         for klass in cls.__mro__:
             if not klass.__module__.startswith('e2a.'):
                 continue
@@ -80,9 +81,11 @@ def _framework_classes() -> Dict[str, _FrameworkClass]:
                     hooks.add(attr)
                 elif getattr(getattr(cls, attr, None), '__isabstractmethod__', False):
                     abstract.add(attr)
+                elif getattr(value, '__e2a_optional_port__', False):
+                    optional.add(attr)
                 else:
                     owned.add(attr)
-        found[name] = _FrameworkClass(frozenset(owned - abstract), frozenset(abstract),
+        found[name] = _FrameworkClass(frozenset(owned - abstract), frozenset(abstract | optional),
                                       frozenset(private), frozenset(hooks), frozenset(attributes))
     return found
 

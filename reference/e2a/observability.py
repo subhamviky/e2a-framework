@@ -17,7 +17,10 @@ import concurrent.futures
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, ContextManager, Dict, List, Optional
+
+from ._contract import optional_port
+from .core import DehydrationInterrupt
 
  
 # ==================================================
@@ -33,6 +36,66 @@ def _framework_version() -> str:
     """v1.5.1: the installed E2A version (it said 'e2a-v1.0' for every release)."""
     from . import __version__
     return f'e2a-v{__version__}'
+
+
+class SpanHandle:
+    """What span() yields (v1.25.0). This one does nothing; an engine that traces returns its own."""
+
+    @optional_port
+    def set_attributes(self, attributes: Dict[str, Any]) -> None:
+        """Add facts that are known only later, such as the token counts of a model call."""
+
+    @optional_port
+    def record_error(self, error_type: str, message: Optional[str] = None) -> None:
+        """The work failed. The message is raw text of a system or a model: mask it before it is exported."""
+
+
+class open_span(SpanHandle):
+    """A span around a piece of framework work (v1.25.0): engine.span(), without any way for the engine
+    to break the request. An engine without span(), one that raises, and None are all the same: no span.
+
+    The engine's context manager is always left without an exception: an error reaches it only through
+    record_error(), at most once, so there is one place where its text is masked. A pause for an
+    approval (DehydrationInterrupt) is e2a.status PAUSED, not an error."""
+
+    def __init__(self, engine: Any, kind: str, name: str, attributes: Dict[str, Any] = None) -> None:
+        self._engine, self._kind, self._name = engine, kind, name
+        self._attributes = {k: v for k, v in (attributes or {}).items() if v is not None}
+        self._manager, self._handle, self._failed = None, None, False
+
+    def _guarded(self, call: Callable[[], Any]) -> Any:
+        try:
+            return call()
+        except Exception as e:
+            logging.error(f'span {self._name!r}: {type(e).__name__} in the observability engine')
+
+    def __enter__(self) -> 'open_span':
+        def start():
+            manager = self._engine.span(self._kind, self._name, self._attributes)
+            self._handle = manager.__enter__()
+            self._manager = manager
+        if callable(getattr(self._engine, 'span', None)):
+            self._guarded(start)
+        return self
+
+    def set_attributes(self, attributes: Dict[str, Any]) -> None:
+        if self._manager is not None:
+            self._guarded(lambda: self._handle.set_attributes({k: v for k, v in attributes.items() if v is not None}))
+
+    def record_error(self, error_type: str, message: Optional[str] = None) -> None:
+        if self._manager is not None and not self._failed:
+            self._failed = True
+            self._guarded(lambda: self._handle.record_error(error_type, message))
+
+    def __exit__(self, kind, error, traceback) -> bool:
+        if isinstance(error, DehydrationInterrupt):
+            self.set_attributes({'e2a.status': 'PAUSED'})
+        elif error is not None and not isinstance(error, GeneratorExit):      # a stream that its reader closed
+            self.record_error(type(error).__name__, str(error))
+        if self._manager is not None:
+            self._guarded(lambda: self._manager.__exit__(None, None, None))
+        return False
+
 
 class BaseObservability(ABC):
     """Template method abstract class for Enterprise Telemetry.
@@ -86,6 +149,18 @@ class BaseObservability(ABC):
                 self._emit_counter('e2a.llm.cost_usd', float(attributes['e2a.cost_usd']), dims, config, **kwargs)
         except Exception as e:
             logging.error(f'record_inference failed: {e}')
+
+    @optional_port
+    def span(self, kind: str, name: str, attributes: Dict[str, Any] = None) -> ContextManager[SpanHandle]:
+        """Public (v1.25.0): a context manager around one piece of work, which yields a SpanHandle.
+        Core opens one for each BaseAgent.run (kind 'run'), each model call including streams
+        ('model') and each tool call through io_read or io_modify ('tool'). They nest through the
+        current context (contextvars), also across await and the bridge from synchronous agents.
+        Default: does nothing. An engine that traces overrides it, starts a real span here, makes it
+        current, ends it on exit, and masks all text. Attribute names follow the OpenTelemetry GenAI
+        conventions where they exist, else e2a.*. A model span of a stream is current for the
+        adapter's code, not for the code that reads the stream."""
+        return contextlib.nullcontext(SpanHandle())
 
     def __extract_metrics(self, enriched_logs: List[dict]) -> Dict[str, float]:
         # Base-owned, never overridden. Single pass: counts ERROR-level

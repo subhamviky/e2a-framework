@@ -5,7 +5,7 @@ Modules: core, config, resilience, observability, governance, validation, llm, a
 from .core import ErrorClass, classify_error, ModelRefusal, DehydrationInterrupt, NFRViolationError, ConcurrencyConflict, AdmissionTimeout, DeadlineExceeded, CircuitOpenError, BulkheadFullError, PhysicalOutcome, outcome_of, Deadline, ClaimStatus, ClaimResult, CommitResult, LeaseHandle, E2A_METRICS, is_retryable
 from .config import ConfigKey, E2A_CONFIG, register_config_key, resolve_config, unknown_config_keys, scoped_config, config_reference_markdown, env_example
 from .resilience import run_sync, RetryBudget, CircuitBreaker, Bulkhead, ResiliencePolicy, validate_capacity
-from .observability import BaseObservability
+from .observability import BaseObservability, SpanHandle
 from .governance import BaseGovernanceFramework
 from .validation import ValidationResult, BaseValidationService, OrderOpsValidationService
 from .llm import DLP_MARKER, REASONING_EFFORTS, BaseLLMAgentService, StructuredOutputInvalid, StructuredOutputUnsupported

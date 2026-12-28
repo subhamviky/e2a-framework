@@ -27,6 +27,7 @@ from .stages import GovernanceRefusal
 from .config import resolve_config, scoped_config
 from ._propagation import _PropagationMixin
 from .governance import BaseGovernanceFramework
+from .observability import open_span
 # ==================================================
 # BaseAgent
 # ==================================================
@@ -92,6 +93,14 @@ class BaseAgent(ABC, _PropagationMixin):
             clash = [k for k, v in given.items() if v is not None and v != getattr(ctx, k)]
             if clash:
                 raise ValueError(f'run(): {", ".join(clash)} given both in ctx and as a keyword, with different values')
+        name = getattr(self, 'agent_name', type(self).__name__)
+        with open_span(config.get('observability_engine'), 'run', f'invoke_agent {name}', {      # v1.25.0
+                'gen_ai.operation.name': 'invoke_agent', 'gen_ai.agent.name': name, 'e2a.tenant_id': ctx.tenant_id,
+                'e2a.correlation_id': ctx.correlation_id}) as span:
+            return self.__run(state, config, ctx, io_config, message_log, failed_keys, span, kwargs)
+
+    def __run(self, state, config, ctx, io_config, message_log, failed_keys, span, kwargs) -> Dict[str, Any]:
+        """The steps of run(), inside its span."""
         if ctx.deadline is not None:
             kwargs.setdefault('deadline', ctx.deadline)
         messages = MessageLog(message_log, ctx.correlation_id, type(self).__name__)
@@ -176,6 +185,7 @@ class BaseAgent(ABC, _PropagationMixin):
                     response = hook('_fallback', 'fallback', (state, config), dict(common, **kwargs),
                                     state=state, ctx=ctx, messages=messages)
                 state['evaluation'] = 'ACCEPTED' if accepted else 'FALLBACK'   # a fallback ends a workflow (note 05)
+                span.set_attributes({'e2a.evaluation': state['evaluation'], 'e2a.eval.score': evaluated.score})
             if accepted:
                 if ctx.expired():
                     outcomes = []
@@ -197,15 +207,21 @@ class BaseAgent(ABC, _PropagationMixin):
                                                                    outcomes=list(outcomes), messages=messages))
                 if outcome is not None:
                     state['outcome'] = PhysicalOutcome(outcome).value
+                    span.set_attributes({'e2a.outcome': state['outcome']})
+                    if state['outcome'] == PhysicalOutcome.UNKNOWN.value:
+                        span.record_error('UNKNOWN', 'the outcome of a material call is unknown')
             if prompt is None:   # a deterministic agent: its steps may set state['response']
                 response = state.get('response')
             if gov_engine:
                 response = gov_engine.redact_response(state, response, config, ctx=ctx, messages=messages,
                                                       **common, **kwargs)
             state['response'] = response
+            span.set_attributes({'e2a.status': 'SUCCESS'})
         except DehydrationInterrupt:
             raise  # re-raised unchanged; BaseWorkflow.execute() catches it
         except Exception as e:
+            span.set_attributes({'e2a.status': 'FAILED'})
+            span.record_error(type(e).__name__, str(e))
             # v1.20.1 (E2A-026): the step failed after its material calls: what they recorded still counts
             recorded = io_modify.recorded_outcome()
             if recorded is not None:
