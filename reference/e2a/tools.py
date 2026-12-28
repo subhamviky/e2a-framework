@@ -48,6 +48,9 @@ class BaseToolService(ABC, _PropagationMixin):
     # v1.23.0 (E2A-024): True when the receiving system recognises a repeated idempotency key and does
     # not post twice. Only then is a material call sent again after a failure (`retries`).
     honours_idempotency_key: bool = False
+    # v1.26.0 (E2A-090): True for a tool that sends the user's own token, kwargs['gateway_token']. Only such a
+    # tool gets the token of e2a.gateway_user() from io_read and io_modify.
+    sends_user_token: bool = False
  
     async def execute(self, payload: Dict[str, Any],
                        config: Dict[str, Any] = None, tenant_id: str = None,

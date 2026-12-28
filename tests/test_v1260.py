@@ -9,7 +9,7 @@ import pytest
 
 from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
                  FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
-                 env_example)
+                 env_example, gateway_user)
 from e2a.context import MessageLog, ModifyAccess, ReadAccess
 from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
 from test_smoke_scripts import REFERENCE
@@ -281,6 +281,171 @@ def test_e2a_089_each_table_has_its_own_rows_and_fences():
     assert store.delete('k', **a) and not store.delete('k', **a) and store.get('k', **b) == 'invoice'
     store.put('k', 'plain')
     assert store.get('k', table_or_collection_name='default') == 'plain'       # as the cloud adapters
+
+
+# ------------------------------------------------------------------ the user's token (E2A-090)
+TOKEN = 'eyJhbGciOi.user-ann.s1gnature'
+
+
+class Gateway(RestToolService):
+    """A gateway tool with require_user, as e2a-managed-providers has it: no token, no call."""
+    sends_user_token = True
+
+    def __init__(self, material=False, answer=None):
+        self.material, self.answer, self.sent = material, answer, []
+
+    def _validate_input(self, payload, config=None, **kwargs):
+        if not kwargs.get('gateway_token'):
+            raise PermissionError('require_user is set, and the call has no gateway_token: nothing was sent')
+        return True
+
+    async def _send_request(self, endpoint, body, token=None, timeout=None, config=None, **kwargs):
+        self.sent.append((kwargs['tenant_id'], kwargs['gateway_token']))
+        await asyncio.sleep(0.01)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return {'physical_success': True, 'status': 200, **(self.answer or {})}
+
+
+class Plain(Gateway):
+    sends_user_token = False
+
+    def _validate_input(self, payload, config=None, **kwargs):
+        self.sent.append('gateway_token' in kwargs)
+        return True
+
+    async def _send_request(self, *args, **kwargs): return {'physical_success': True}
+
+
+class Post(BaseAgent):
+    def _build_messages(self, state, ctx): return None
+    def _prepare(self, state, ctx, io_read, messages): state['seen'] = io_read.call('look', {'id': 1})
+    def _act(self, state, ctx, io_modify): return [io_modify.call('post', {'amount': 5})]
+
+
+class Posting(BaseWorkflow):
+    def _build_workflow(self, ctx): return Steps(Step('post', Post(), material=True))
+    def _generate_idempotency_key(self, state, ctx): return 'k1'
+    def _handle_error(self, error, state, ctx): state.setdefault('errors', []).append(str(error))
+
+
+def flow(**extra):
+    look, post, engine = Gateway(), Gateway(material=True), Recorder()
+    claims, checkpoints = InMemoryIdempotencyStore(), InMemoryCheckpointStore()
+    config = {'tools': {'look': look, 'post': post}, 'idempotency_store': claims, 'checkpoint_store': checkpoints,
+              'observability_engine': engine, 'retry_base_backoff': 0.0, **extra}
+    return config, look, post, engine
+
+
+def test_e2a_090_a_governed_workflow_sends_the_token_and_keeps_it_nowhere(caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    config, look, post, engine = flow()
+    with gateway_user(TOKEN, tenant_id='t1'):
+        out = Posting().execute({'tenant_id': 't1', 'requested_by': 'ann'}, config)
+    assert out['outcome'] == 'COMMITTED' and look.sent == post.sent == [('t1', TOKEN)]
+    assert out['trajectory'] and engine.spans and engine.logs and config['idempotency_store']._rec
+    kept = [out, engine.spans, engine.logs, engine.records, engine.metrics, config['idempotency_store']._rec,
+            {k: v for k, v in config.items() if isinstance(v, (str, dict))}]
+    assert TOKEN not in repr(kept) + caplog.text + ''.join(capsys.readouterr())
+
+
+def test_e2a_090_without_a_token_the_call_is_refused_as_before():
+    config, look, post, engine = flow()
+    out = Posting().execute({'tenant_id': 't1'}, config)
+    assert out['failure']['error'] == 'PermissionError' and look.sent == post.sent == []
+
+
+def test_e2a_090_the_token_ends_with_its_block_also_after_an_error_and_for_work_left_behind():
+    ctx = RequestContext.begin(tenant_id='t1', idempotency_key='k')
+    tool = Gateway()
+    read = ReadAccess(ctx, tools={'look': tool})
+    with pytest.raises(RuntimeError):
+        with gateway_user(TOKEN, tenant_id='t1'):
+            raise RuntimeError('x')
+    with pytest.raises(PermissionError):
+        read.call('look', {})
+
+    async def left_behind():
+        gone = asyncio.Event()
+
+        async def later():
+            await gone.wait()
+            return await read.acall('look', {})
+        with gateway_user(TOKEN, tenant_id='t1'):
+            task = asyncio.create_task(later())           # copies the context, so also the block's variable
+            await asyncio.sleep(0)
+        gone.set()
+        await task
+    with pytest.raises(PermissionError):
+        asyncio.run(left_behind())
+    assert tool.sent == []
+
+
+def test_e2a_090_requests_at_the_same_time_keep_their_own_tokens():
+    tool = Gateway()
+
+    async def request(tenant, token):
+        read = ReadAccess(RequestContext.begin(tenant_id=tenant), tools={'look': tool})
+        with gateway_user(token, tenant_id=tenant):
+            for _ in range(3):
+                await read.acall('look', {})
+
+    async def both():
+        await asyncio.gather(request('t1', 'ann'), request('t1', 'bob'), request('t2', 'eve'))
+    asyncio.run(both())
+    assert sorted(tool.sent) == [('t1', 'ann')] * 3 + [('t1', 'bob')] * 3 + [('t2', 'eve')] * 3
+
+    seen = []
+    with gateway_user(TOKEN, tenant_id='t1'):             # another request on another thread has none
+        thread = threading.Thread(target=lambda: seen.append(Posting().execute({'tenant_id': 't1'}, flow()[0])))
+        thread.start()
+        thread.join()
+    assert seen[0]['failure']['error'] == 'PermissionError'
+
+
+def test_e2a_090_only_for_its_tenant_and_only_for_a_tool_that_sends_it():
+    other = RequestContext.begin(tenant_id='t2', idempotency_key='k')
+    nobody = RequestContext.begin(tenant_id=None, require_tenant=False)
+    tool, plain, post = Gateway(), Plain(), Gateway(material=True)
+    with gateway_user(TOKEN, tenant_id='t1'):
+        for ctx in (other, nobody):
+            with pytest.raises(PermissionError):
+                ReadAccess(ctx, tools={'look': tool}).call('look', {})
+        with pytest.raises(PermissionError):
+            ModifyAccess(other, tools={'post': post}).call('post', {})
+        ReadAccess(RequestContext.begin(tenant_id='t1'), tools={'look': plain}).call('look', {})
+    assert tool.sent == post.sent == [] and plain.sent == [False]
+
+
+@pytest.mark.parametrize('answer', [{'echo': {'headers': [f'Bearer {TOKEN}'], TOKEN: 1}}, ValueError(f'illegal header {TOKEN}'),
+                                    PermissionError(f'denied for {TOKEN}'), RuntimeError(f'failed with {TOKEN}')])
+def test_e2a_090_an_answer_or_an_error_that_repeats_the_token_is_masked(answer, caplog):
+    config, look, post, engine = flow()
+    post.answer = answer
+    with gateway_user(TOKEN, tenant_id='t1'):
+        out = Posting().execute({'tenant_id': 't1'}, config)
+    assert post.sent and TOKEN not in repr([out, engine.spans, engine.logs, config['idempotency_store']._rec]) + caplog.text
+
+
+def test_e2a_090_a_paused_workflow_does_not_store_the_token():
+    class Four(BaseGovernanceFramework):
+        stages = [ApprovalStage(lambda state, ctx: True)]
+    config, look, post, engine = flow(governance_engine=Four())
+    with gateway_user(TOKEN, tenant_id='t1'):
+        paused = Posting().execute({'tenant_id': 't1', 'requested_by': 'ann'}, config)
+    assert paused['status'] == 'AWAITING_WEBHOOK' and len(look.sent) == 1
+    assert config['checkpoint_store']._items and TOKEN not in repr([paused, config['checkpoint_store']._items])
+    with gateway_user('of-bob', tenant_id='t1'):
+        done = Posting().resume(paused['checkpoint_id'], {'approved': True, 'decided_by': 'bob'}, config, tenant_id='t1')
+    assert done['outcome'] == 'COMMITTED' and post.sent == [('t1', 'of-bob')]
+
+
+@pytest.mark.parametrize('token, tenant', [('', 't1'), (None, 't1'), ('a b', 't1'), ('a\n', 't1'), (b'a', 't1'), ('a', ''), ('a', None)])
+def test_e2a_090_a_token_that_cannot_be_sent_is_refused_without_quoting_it(token, tenant):
+    with pytest.raises(ValueError, match='gateway_user') as refused:
+        with gateway_user(token, tenant_id=tenant):
+            pass
+    assert 'a b' not in str(refused.value)
 
 
 # ------------------------------------------------------------------ documents (E2A-092)

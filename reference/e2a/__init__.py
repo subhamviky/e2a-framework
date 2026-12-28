@@ -26,7 +26,7 @@ from .identity import BaseIdentityResolver, ClaimMapIdentityResolver, Identity, 
 from .infra import BaseInfraProvisioner, GCPInfraProvisioner
 from .evals import (BaseOnlineEvaluator, EvalOutcome, OutboxOnlineEvaluator, RecordingOnlineEvaluator,
                     ScoringOnlineEvaluator, calibration_report, promote_candidates, score_case)
-from .context import FailedKeys, MessageLog, ModifyAccess, ReadAccess, RequestContext, ToolDenied
+from .context import FailedKeys, MessageLog, ModifyAccess, ReadAccess, RequestContext, ToolDenied, gateway_user
 from .stages import (ApprovalRequired, ApprovalStage, CapacityRefusal, CapacityStage, EgressStage,
                      FirewallRefusal, FirewallStage, GovernanceRefusal, GuardrailVerdict, IngressStage,
                      InflightLimiter, ManagedGuardrailEgressStage, ManagedGuardrailStage,

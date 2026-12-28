@@ -17,9 +17,11 @@ The context is never written into the state.
 """
 import asyncio
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -37,6 +39,55 @@ _UNSET = object()
 # Keys that are object references or per-call values, not settings.
 _NOT_SETTINGS = {'llm_service', 'governance_engine', 'observability_engine', 'idempotency_store', 'checkpoint_store',
                  'tools', 'resources'}
+
+
+class _UserToken:
+    """The token of one `with gateway_user(...)` block. No repr shows it, and leaving the block empties it, so a
+    task that was started in the block and still runs has no token either."""
+    __slots__ = ('tenant_id', 'token')
+
+    def __init__(self, tenant_id, token):
+        self.tenant_id, self.token = tenant_id, token
+
+
+_user_token = ContextVar('e2a_user_token', default=None)
+
+
+@contextmanager
+def gateway_user(token: str, *, tenant_id: str):
+    """Run a workflow or an agent with the token of the user who asks (v1.26.0, E2A-090):
+
+        with gateway_user(user_token, tenant_id='acme'):
+            workflow.execute(state, config)
+
+    Inside the block io_read and io_modify pass it as `gateway_token` to the tools that declare
+    `sends_user_token = True` (the gateway tools of the managed providers do), and only for requests of this tenant.
+    It is in no state, config, log, span, checkpoint, claim or trajectory. So a workflow that paused has no token
+    any more: resume() needs its own block, and then the token of the person on whose behalf it continues.
+    tenant_id and token come from the verified identity, never from the request body."""
+    if type(tenant_id) is not str or not tenant_id.strip():
+        raise ValueError('gateway_user(): a tenant_id is required')
+    # a client library quotes an illegal header value in its error text: such a token does not get that far
+    if type(token) is not str or not re.fullmatch(r'[\x21-\x7e]+', token):
+        raise ValueError('gateway_user(): the token must be a text without spaces or control characters')
+    holder = _UserToken(tenant_id, token)
+    reset = _user_token.set(holder)
+    try:
+        yield
+    finally:
+        holder.token = None
+        _user_token.reset(reset)
+
+
+def _without(token: str, value: Any) -> Any:
+    """The value of a tool's answer with the token masked, should the tool repeat it."""
+    if isinstance(value, str):
+        return value.replace(token, '[USER_TOKEN]') if token in value else value
+    if isinstance(value, dict):
+        return {_without(token, k): _without(token, v) for k, v in value.items()}
+    if type(value) in (list, tuple):
+        return type(value)(_without(token, v) for v in value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -237,16 +288,33 @@ class _Access:
             timeout = max(0.01, min(timeout, self._ctx.deadline.remaining()))
         return tool, timeout
 
+    def _user(self, tool) -> Dict[str, str]:
+        """The token of gateway_user() as a keyword, for a tool that sends it and a request of its tenant."""
+        user = _user_token.get()
+        if user is None or not user.token or user.tenant_id != self._ctx.tenant_id \
+                or getattr(tool, 'sends_user_token', False) is not True:
+            return {}
+        return {'gateway_token': user.token}
+
     @contextmanager
-    def _transport(self, name, result, span):
+    def _transport(self, name, result, span, user):
+        token = user.get('gateway_token')
+        clean = (lambda value: _without(token, value)) if token else (lambda value: value)
         try:
             yield
-        except (PermissionError, ValueError, KeyError):
+        except (PermissionError, ValueError, KeyError) as error:
+            if token and token in str(error):
+                kind = PermissionError if isinstance(error, PermissionError) else ValueError
+                raise kind(clean(str(error))) from None
             raise
         except Exception as error:
             outcome = PhysicalOutcome.UNKNOWN if self.material else PhysicalOutcome.NOT_COMMITTED
             result.update(status='ERROR', physical_success=False, outcome=outcome, error=str(error))
-            span.record_error(type(error).__name__, str(error))
+            span.record_error(type(error).__name__, clean(str(error)))
+        if token:
+            answer = clean(dict(result))
+            result.clear()
+            result.update(answer)
         if self.material:
             result['outcome'] = PhysicalOutcome(result.get('outcome') or (
                 PhysicalOutcome.COMMITTED if result.get('physical_success') else PhysicalOutcome.NOT_COMMITTED))
@@ -262,8 +330,9 @@ class _Access:
             tool, timeout = self._prepare_call(name, payload)
             if _on_bridge():
                 raise RuntimeError('use await access.acall on the bridge loop')
-            with self._transport(name, result, span):
-                result.update(run_sync(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
+            user = self._user(tool)
+            with self._transport(name, result, span, user):
+                result.update(run_sync(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs, **user),
                                        timeout=timeout))
             return result
 
@@ -272,8 +341,9 @@ class _Access:
             payload = deepcopy(dict(payload))
         with self._attempt(name, payload) as (result, span):
             tool, timeout = self._prepare_call(name, payload)
-            with self._transport(name, result, span):
-                result.update(await _await_bridge(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
+            user = self._user(tool)
+            with self._transport(name, result, span, user):
+                result.update(await _await_bridge(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs, **user),
                                                   timeout))
             return result
 
