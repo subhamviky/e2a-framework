@@ -1,5 +1,9 @@
 """Smoke test of the billing chat example (v1.27.0): memory, one run per turn, and an approval."""
-from billing_chat import BillingChat, Identity, main
+import os
+import sys
+
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))      # the example is not part of the package
+from billing_chat import BillingChat, Identity, main  # noqa: E402
 
 passed = 0
 
