@@ -81,6 +81,10 @@ class ToolDeclaration:
 
 @dataclass
 class Usage:
+    """The tokens of one model call, each kind once (v1.25.0): input_tokens are the ones billed at the
+    normal input price, so cached tokens are not among them. A provider that counts cached tokens inside
+    its input tokens (OpenAI, Gemini) subtracts them in its adapter. reasoning_tokens is a part of
+    output_tokens, for information."""
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
@@ -89,7 +93,8 @@ class Usage:
 
     @property
     def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
+        """Input, output, cache read and cache write together."""
+        return self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> 'Usage':

@@ -21,7 +21,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
-from .llm_types import ModelResult
+from .llm_types import ModelResult, Usage
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
 from .config import is_set, resolve_config
@@ -245,14 +245,22 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             'gen_ai.response.finish_reasons': payload.get('stop_reason'),
             'gen_ai.usage.input_tokens': usage.get('input_tokens'),
             'gen_ai.usage.output_tokens': usage.get('output_tokens'),
+            'e2a.usage.cache_read_tokens': usage.get('cache_read_tokens'),
+            'e2a.usage.cache_write_tokens': usage.get('cache_write_tokens'),
         }
         prices = (self._resolve_param('model_price_table', cfg, kwargs) or {}).get(model)
         if prices and payload.get('status') == 'SUCCESS':
             inp = usage.get('input_tokens') if usage else payload.get('tokens_used', 0)
             out = usage.get('output_tokens', 0) if usage else 0
-            cost = (float(inp or 0) * float(prices.get('input_per_mtok', 0))
-                    + float(out or 0) * float(prices.get('output_per_mtok', 0))
-                    + float(usage.get('cache_read_tokens', 0) or 0) * float(prices.get('cache_read_per_mtok', 0))) / 1e6
+            in_price = float(prices.get('input_per_mtok') or 0)
+
+            def cached(kind):
+                # v1.25.0 (EMP-025): a cache price that is not given is the input price, never zero
+                price = prices.get(f'cache_{kind}_per_mtok')
+                return float(usage.get(f'cache_{kind}_tokens') or 0) * (in_price if price is None else float(price))
+
+            cost = (float(inp or 0) * in_price + float(out or 0) * float(prices.get('output_per_mtok') or 0)
+                    + cached('read') + cached('write')) / 1e6
             payload['cost_usd'] = round(cost, 8)
             attributes['e2a.cost_usd'] = payload['cost_usd']
         self._record_telemetry({k: v for k, v in attributes.items() if v is not None}, cfg)
@@ -701,6 +709,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         reported = (raw or {}).get('metadata', {}).get('tokens_used')
         if reported is not None:
             return int(reported)
+        if (raw or {}).get('usage'):             # v1.25.0: the token split without a total
+            return Usage.from_dict(raw['usage']).total_tokens
         return max(1, sum(self._estimate_tokens(m) for m in prepared)
                    + len(str((raw or {}).get('text', ''))) // 4)
 

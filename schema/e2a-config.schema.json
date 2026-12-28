@@ -164,7 +164,7 @@
       "group": "LLM service",
       "env": "E2A_MODEL_PRICE_TABLE",
       "default": {},
-      "used_by": "v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok}} USD \u2014 sets cost_usd on results",
+      "used_by": "v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD \u2014 sets cost_usd on results; v1.25.0: a missing cache price is the input price",
       "registered_by": "e2a"
     },
     {

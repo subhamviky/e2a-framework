@@ -66,7 +66,8 @@ class BaseObservability(ABC):
     def record_inference(self, attributes: Dict[str, Any], config: Dict[str, Any] = None, **kwargs) -> None:
         """Public (v1.6.1, P12): one model call, as BaseLLMAgentService describes it (tenant,
         agent, step, status, model, tokens, cost_usd, fallback, refusal). Emits
-        e2a.llm.inference_total, e2a.llm.tokens and e2a.llm.cost_usd through the metric hooks;
+        e2a.llm.inference_total, e2a.llm.tokens (direction input, output, cache_read or
+        cache_write) and e2a.llm.cost_usd through the metric hooks;
         never raises into the request path."""
         try:
             dims = {k: attributes.get(a) for k, a in (('tenant_id', 'e2a.tenant_id'), ('agent', 'e2a.agent'),
@@ -76,6 +77,10 @@ class BaseObservability(ABC):
             for direction in ('input', 'output'):
                 tokens = attributes.get(f'gen_ai.usage.{direction}_tokens')
                 if tokens is not None:
+                    self._emit_histogram('e2a.llm.tokens', float(tokens), {**dims, 'direction': direction}, config, **kwargs)
+            for direction in ('cache_read', 'cache_write'):          # v1.25.0: only when the call used a cache
+                tokens = attributes.get(f'e2a.usage.{direction}_tokens')
+                if tokens:
                     self._emit_histogram('e2a.llm.tokens', float(tokens), {**dims, 'direction': direction}, config, **kwargs)
             if attributes.get('e2a.cost_usd') is not None:
                 self._emit_counter('e2a.llm.cost_usd', float(attributes['e2a.cost_usd']), dims, config, **kwargs)

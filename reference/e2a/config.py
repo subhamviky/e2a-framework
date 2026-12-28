@@ -106,7 +106,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('model_routes', 'E2A_MODEL_ROUTES', [], _to_json_list, 'LLM service', 'v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once'),
     _k('structured_output_strict', 'E2A_STRUCTURED_OUTPUT_STRICT', False, _to_bool, 'LLM service', 'v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it'),
     _k('reasoning_effort', 'LLM_REASONING_EFFORT', None, str, 'LLM service', 'v1.6.1: minimal | low | medium | high | max; providers map it to their own control'),
-    _k('model_price_table', 'E2A_MODEL_PRICE_TABLE', {}, _to_json_map, 'LLM service', 'v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok}} USD — sets cost_usd on results'),
+    _k('model_price_table', 'E2A_MODEL_PRICE_TABLE', {}, _to_json_map, 'LLM service', 'v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD — sets cost_usd on results; v1.25.0: a missing cache price is the input price'),
     _k('quota_authority', 'E2A_QUOTA_AUTHORITY', 'e2a', str, 'LLM service', 'v1.6.1: e2a (the pod token bucket admits) | gateway (a gateway enforces quota; E2A skips its bucket, keeps concurrency)'),
     _k('admission_throttle_decay', 'E2A_ADMISSION_THROTTLE_DECAY', 0.5, float, 'LLM service', 'v1.6.1: a provider throttle multiplies the pod admission share by this'),
     _k('admission_throttle_floor', 'E2A_ADMISSION_THROTTLE_FLOOR', 0.1, float, 'LLM service', 'v1.6.1: the lowest admission share after throttles'),

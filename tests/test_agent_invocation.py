@@ -126,6 +126,7 @@ def test_nested_read_inherits_correlation_and_one_budget_without_holding_leaf_sl
     ({"input_tokens": 5, "output_tokens": 2}, "COMPLETED"),
     (None, "EXHAUSTED"),
     ({"input_tokens": 5, "output_tokens": 9}, "EXHAUSTED"),
+    ({"input_tokens": 5, "output_tokens": 2, "cache_read_tokens": 5000}, "EXHAUSTED"),
 ])
 def test_nested_model_uses_one_provider_permit_and_explicit_usage(pool, usage, status):
     budget = TurnBudget({"adaptive_concurrency": 1, "adaptive_model_calls": 1})

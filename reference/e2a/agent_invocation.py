@@ -111,6 +111,8 @@ class _DelegationScope:
             if result.get("status") == "SUCCESS":
                 usage = result.get("usage") or {}
                 counts = [usage.get(key) for key in ("input_tokens", "output_tokens")]
+                # Cached tokens are counted outside input_tokens; they still belong to this call.
+                counts += [usage.get(key) or 0 for key in ("cache_read_tokens", "cache_write_tokens")]
                 if (any(type(n) is not int or n < 0 for n in counts)
                         or not 0 < sum(counts) <= bound
                         or counts[1] > limit.output_tokens):
