@@ -2,6 +2,24 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.26.0 • An approval covers what the approver saw
+
+`e2a-framework` 1.26.0. `e2a-adapters` stays at 1.16.0 and e2a-java at 1.24.0: their code did not change. **Two checks are stricter. Read "To upgrade" first.**
+
+- **A model cannot choose what is posted after the approval. Behaviour change.** The approval stage pauses a step before its model call, and `resume()` runs that step from its start. So an agent with a model step and `_act()` asked for the amount after the decision, and posted an amount that nobody had approved. Such a run is now refused before the model is called: code `MODEL_AFTER_APPROVAL`, not retryable, nothing posted. Without an approval nothing changes.
+- **New: `act_uses_model_output` on `BaseAgent`** (default `True`). Set it to `False` when `_act()` takes nothing from the model's answer, for example when the model only words the confirmation.
+- **The context budget keeps a tool call and its results together. Behaviour change.** It could keep a result and drop its call, or keep one of two results. Providers refuse such a conversation. When the newest tool result and its call do not fit, the answer is now `NFRViolationError`.
+- **The arguments of a tool call count as input. Behaviour change.** A call with 4,000 characters of arguments was estimated at 4 tokens. This also makes the quota estimate higher for such calls.
+
+**To upgrade:**
+
+1. Look for an agent that needs an approval, calls a model and has `_act()`. Split it: one step proposes, a later step without a model posts. A checkpoint of the old agent that still waits cannot be used: reject it and send the request again.
+2. If you keep long tool conversations close to `context_budget`, raise it, or expect older turns to leave earlier.
+
+**Java still has the first gap.** An agent that runs with an `Approval` and has a model step can still act on the new answer, and the library does not refuse it. Keep the model out of the step that posts.
+
+Tests: `tests/test_v1260.py`.
+
 ## v1.25.0 • Rights inside a tenant, late events, and streams that say how they ended
 
 `e2a-framework` 1.25.0. `e2a-adapters` stays at 1.16.0 and e2a-java at 1.24.0: their code did not change. New abilities are optional, and existing subclasses keep working. **Three things that were ignored before are now errors. Read "To upgrade" first.**

@@ -609,7 +609,7 @@ Graceful shutdown. drain(timeout) stops new admission (new requests are rejected
 |---|---|---|---|
 | PUBLIC | process_inference(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, **kwargs) -> Dict | model_id, temperature, max_output_tokens, llm_max_latency, permit_timeout, quota_timeout; kwargs: tools, stop_sequences, response_schema, reasoning_budget, bypass_cache, deadline | Unary template method. Fixed lifecycle: reject if draining or past deadline → sanitise prompts → semantic cache → context budget → KV prefix cache → tool-schema compile → tenant + pod permit (bounded wait) → quota admission (bounded wait) → upstream call under min(llm_max_latency, remaining deadline) → output framing → egress DLP → usage accounting → quota settlement. tenant_id is required (ValueError if absent — never defaulted). Never raises a request failure past this boundary: errors return {'status': 'FAILED', 'error', 'error_type', 'physical_success': False}, append idempotency_key or correlation_id to failed_keys, and call _handle_error(). DehydrationInterrupt is re-raised unchanged. Always returns the physical_success contract (Section 2.15). |
 | PUBLIC | process_inference_stream(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, include_result=False, **kwargs) -> AsyncGenerator[str, and one dict with include_result] | dlp_enabled, dlp_holdback_chars, llm_max_retries, llm_retry_on | Server-streaming sibling. Same admission, retry rules (until the first piece is shown, v1.25.0) and failure bookkeeping, then yields DLP-screened text chunks. The text has no place for a failure, so a failure is recorded (failed_keys + _handle_error) and re-raised to the consumer. |
-| PROTECTED | _manage_context_budget(messages, budget, reasoning_budget, config, **kwargs) -> list | context_budget | Working-set management. System and priority-0 messages are pinned; the last turn and priority-1 messages are active; remaining history is kept newest-first as one contiguous recent window, conversation order preserved. Pinned + active alone exceeding the budget raises NFRViolationError — never silent truncation. |
+| PROTECTED | _manage_context_budget(messages, budget, reasoning_budget, config, **kwargs) -> list | context_budget | Working-set management. System and priority-0 messages are pinned; the last turn and priority-1 messages are active; remaining history is kept newest-first as one contiguous recent window, conversation order preserved. Pinned + active alone exceeding the budget raises NFRViolationError — never silent truncation. Since v1.26.0 a tool call and its results are kept or dropped together. |
 | PROTECTED | _apply_kv_caching(messages, tenant_id, config, **kwargs) -> Optional[str] | enable_context_caching, min_cache_threshold | Static prefixes at or above the threshold get a deterministic, tenant-scoped cache-handle name. The handle is a request to the vendor transport, which creates or reuses the real provider-side cache. |
 | PROTECTED | _compile_tool_schemas(tools, config, **kwargs) -> list | — | Normalises caller tool specs to the canonical vendor-neutral declaration {name, description, parameters}. Mapping to a provider wire format is the subclass's job. |
 | PROTECTED (async hooks) | _check_semantic_cache(messages, config, tenant_id=None) / _store_semantic_cache(messages, payload, config, tenant_id=None) | enable_semantic_cache | Tenant-scoped similarity lookup and write-through against a BaseCacheStore. Default: no cache. Skipped when tools are supplied or bypass_cache is set; a hit returns cached_semantic_hit=True with tokens_used=0. |
@@ -618,7 +618,7 @@ Graceful shutdown. drain(timeout) stops new admission (new requests are rejected
 | PUBLIC (lifecycle) | async drain(timeout=None, config=None) -> bool / ready (property) / inflight (property) | drain_timeout_seconds | Graceful shutdown support, not a third inference entry point: stop admitting, wait for in-flight work, report readiness. Returns True when everything finished within the bound. |
 | PROTECTED | _format_and_validate_output(raw, response_schema, model_id, cached_hit, correlation_id, tenant_id, config) -> dict | response_schema | Frames the provider result: text, or tool_calls with action TOOL_CALL_DETECTED, or structured_output parsed against response_schema (a parse failure sets physical_success False). |
 | PROTECTED | _redact_sensitive(text) -> (str, int) | dlp_enabled, dlp_mask_email | Egress DLP: SSN, Luhn-validated card numbers and bearer tokens replaced by a marker. Email addresses are not masked unless dlp_mask_email is true (v1.23.0). Best-effort pattern gate; strict egress belongs to BaseGovernanceFramework. |
-| PROTECTED | _estimate_tokens(message) -> int / _resolve_param(key, config, kwargs) / _handle_error(error, messages, config, **kwargs) | all keys in the table below | Token estimate (~4 chars per token), kwargs > config > env > default resolution, and error logging. Each may be specialised. |
+| PROTECTED | _estimate_tokens(message) -> int / _resolve_param(key, config, kwargs) / _handle_error(error, messages, config, **kwargs) | all keys in the table below | Token estimate (~4 chars per token, tool-call arguments included since v1.26.0), kwargs > config > env > default resolution, and error logging. Each may be specialised. |
 | PRIVATE | __sanitize_prompts(messages) / __admit_quota(...) / __settle_quota(quota, dispatched, used) / __concurrency_permit(...) / __tenant_entry(...) / __bounded_acquire(...) / __stream_with_dlp(...) / __track_usage(prepared, raw) / __extras(kwargs, *explicit) | — | Framework-owned, never overridden. Injection screening, dual token-bucket admission and refund, tenant + pod permits, holdback-window stream redaction, usage accounting (provider-reported tokens preferred, ~4 chars per token fallback), and a guard that no keyword is ever supplied twice to a hook. |
 | ABSTRACT | _dispatch_upstream_call(messages, model_id, temperature, max_tokens, tools, stop_sequences, cache_handle, config, **kwargs) -> dict | model_id, speculative_model | The vendor transport — one concrete subclass per provider. Executes one model call, creates or reuses the provider-side cache for cache_handle, maps canonical tool declarations to the wire format, and owns any model-fallback cascade. Returns {'text', 'metadata': {'tokens_used'}} and/or {'tool_calls': [...]}. |
 | ABSTRACT | _dispatch_upstream_stream(messages, model_id, temperature, max_tokens, config, **kwargs) -> AsyncGenerator[str] | model_id | Async generator yielding raw text chunks from the provider. |
@@ -965,6 +965,8 @@ if result.get('status') == 'AWAITING_WEBHOOK':             # ApprovalStage pause
 ```
 
 One claim covers the whole workflow, taken before the first material step; a repeat of a material request is `REPLAYED`. `state['steps']` records every step. `resume()` needs `config['checkpoint_store']` and refuses an unknown checkpoint, a second decision and a decider who is the requester (`ResumeRefused`).
+
+**Propose in one step, post in the next (v1.26.0).** The approval comes before the model step. So an agent that needs an approval, calls a model and has `_act()` is refused with `MODEL_AFTER_APPROVAL`: the approver could not see what the model would choose. Let a first step propose. Give the posting step no model (`_build_messages` returns `None`), and it posts what the approver saw. If `_act()` takes nothing from the model's answer, set `act_uses_model_output = False` on the agent.
 
 ### 2.20.5 Checking the result
 
@@ -2458,7 +2460,23 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     # PROTECTED hooks — fully implemented; override only to specialise
     # ----------------------------------------------------------------
     def _estimate_tokens(self, message: Dict[str, Any]) -> int:
-        return len(str(message.get('content', ''))) // 4 + 4
+        # v1.26.0: the name and the arguments of a tool call are input too
+        calls = ''.join(str(c.get('name', '')) + json.dumps(c.get('arguments', {}), ensure_ascii=False, default=str)
+                        for c in message.get('tool_calls') or [])
+        return (len(str(message.get('content', ''))) + len(calls)) // 4 + 4
+
+    @staticmethod
+    def _message_groups(messages) -> List[List[int]]:
+        """The positions of the messages in units that only make sense whole (v1.26.0): an assistant
+        message with tool calls and the tool results that follow it, or one other message."""
+        groups: List[List[int]] = []
+        for i, message in enumerate(messages):
+            if message.get('role') == 'tool' and groups and (
+                    messages[groups[-1][0]].get('tool_calls') or messages[groups[-1][0]].get('role') == 'tool'):
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        return groups
 
     def _manage_context_budget(self, messages, budget, reasoning_budget, config, **kwargs):
         """Working-set management. System / priority-0 messages are
@@ -2466,7 +2484,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         rest is compressible history, kept newest-first as one contiguous
         recent window. Conversation order is preserved. Pinned + active
         alone exceeding the budget is an NFR violation, never silently
-        truncated."""
+        truncated. v1.26.0: a tool call and its results are kept or dropped
+        together; a provider refuses one without the other."""
         if not messages:
             raise ValueError('messages must be a non-empty list')
         effective = budget - (reasoning_budget or 0)
@@ -2474,16 +2493,18 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                   if m.get('priority') == 0 or m.get('role') == 'system'}
         active = ({i for i, m in enumerate(messages) if m.get('priority') == 1}
                   | {len(messages) - 1}) - pinned
+        groups = self._message_groups(messages)
+        active |= {i for g in groups if (pinned | active) & set(g) for i in g} - pinned
         invariant = sum(self._estimate_tokens(messages[i]) for i in pinned | active)
         if invariant > effective:
             raise NFRViolationError(
                 f'Context overflow: pinned+active ({invariant}) exceed budget ({effective}).')
         remaining, keep = effective - invariant, set(pinned | active)
-        for i in reversed([j for j in range(len(messages)) if j not in keep]):
-            cost = self._estimate_tokens(messages[i])
+        for group in reversed([g for g in groups if g[0] not in keep]):
+            cost = sum(self._estimate_tokens(messages[i]) for i in group)
             if cost > remaining:
                 break
-            keep.add(i)
+            keep.update(group)
             remaining -= cost
         return [messages[i] for i in sorted(keep)]
 

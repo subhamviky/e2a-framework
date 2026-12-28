@@ -53,6 +53,10 @@ class BaseAgent(ABC, _PropagationMixin):
     evaluation and fallback, effects, and confirmation. A subclass implements _build_messages() and the hooks
     its work needs; callers use run()."""
 
+    # v1.26.0: set to False only when _act takes nothing from the model's answer, such as an agent whose
+    # model words the confirmation of a posting. See the approval check in run()
+    act_uses_model_output: bool = True
+
     def __init_subclass__(cls, **kwargs):
         """v1.3: a hook with the v1.1 keyword signature is refused when the class is defined."""
         super().__init_subclass__(**kwargs)
@@ -82,7 +86,12 @@ class BaseAgent(ABC, _PropagationMixin):
         prepare -> deciding stages (approval) -> _apply_policy (all of them, never either/or)
         -> build -> infer -> evaluate/fallback -> act (only after an accepted evaluation,
         and not after the deadline) -> confirm -> redaction. A v1.1 agent (hooks without
-        `ctx`) runs exactly as in v1.1."""
+        `ctx`) runs exactly as in v1.1.
+
+        v1.26.0: an approval is given before the model is called. So an approved agent with _act()
+        and a model step is refused (MODEL_AFTER_APPROVAL): its model would choose what is posted
+        after the decision. Let one step propose and a later step without a model post, or set
+        act_uses_model_output = False when _act() uses nothing of the answer."""
         config = scoped_config(config, getattr(self, 'agent_name', type(self).__name__),
                                (ctx.tenant_id if ctx is not None else None) or tenant_id or state.get('tenant_id'))
         given = {'tenant_id': tenant_id, 'correlation_id': correlation_id, 'idempotency_key': idempotency_key}
@@ -158,6 +167,7 @@ class BaseAgent(ABC, _PropagationMixin):
                     messages.info('evaluate_prepared_response')
                 else:
                     self.__require_model_hooks()
+                    self.__require_approved_content(state)
                     response = self._infer(prompt, config, **common, **kwargs)
                     tokens_used = self.__track_usage(prompt, response, config, **kwargs)
                     state['cumulative_tokens_used'] = state.get('cumulative_tokens_used', 0) + tokens_used
@@ -303,6 +313,16 @@ class BaseAgent(ABC, _PropagationMixin):
                    if getattr(getattr(self, name), '__func__', None) is getattr(BaseAgent, name)]
         if missing:
             raise NotImplementedError(f"{type(self).__name__} has a model step: implement {' and '.join(missing)}")
+
+    def __require_approved_content(self, state) -> None:
+        """v1.26.0: nobody has seen what the model is about to answer, so an approval cannot cover it.
+        state['approval_granted'] is trusted here: only resume() sets it."""
+        if state.get('approval_granted') and self.act_uses_model_output and type(self)._act is not BaseAgent._act:
+            raise GovernanceRefusal(
+                f'{type(self).__name__} calls a model after the approval and then acts: the approver has not seen '
+                f'what it will do. Propose in one step and post in a later step without a model, or set '
+                f'act_uses_model_output = False when _act() takes nothing from the answer',
+                'approval', code='MODEL_AFTER_APPROVAL', retryable=False)
 
     @staticmethod
     def __tokens_in(state) -> float:
