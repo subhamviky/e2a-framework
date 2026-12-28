@@ -3,13 +3,15 @@ in-memory store, the user's token for gateway tools, and the claim and secret sc
 import asyncio
 import json
 import logging
+import subprocess
+import sys
 import threading
 
 import pytest
 
 from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
                  FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
-                 env_example, gateway_user)
+                 gateway_user)
 from e2a.context import MessageLog, ModifyAccess, ReadAccess
 from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
 from test_smoke_scripts import REFERENCE
@@ -494,4 +496,7 @@ def test_e2a_095_the_secret_scan_reads_the_build_and_not_the_current_folder(aidl
 
 # ------------------------------------------------------------------ documents (E2A-092)
 def test_e2a_092_the_environment_example_is_generated_from_the_registry():
-    assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == env_example()
+    # in a new process: other tests register keys of their own
+    made = subprocess.run([sys.executable, '-c', 'from e2a import env_example; print(env_example(), end="")'],
+                          capture_output=True, text=True, check=True).stdout
+    assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == made
