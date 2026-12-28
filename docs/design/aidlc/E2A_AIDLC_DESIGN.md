@@ -321,8 +321,8 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `FAILED_A2C` | Phase B requested but impossible (no `dev_request`), invalid, or returned errors | False | Delete A2C artifacts, revert branch, release reference |
 | `SKIPPED_IDEMPOTENT` | Claim `REPLAY` | True | none |
 | `SKIPPED_IN_PROGRESS` | Claim `IN_PROGRESS` | False | none |
-| `REJECTED_CONFLICT` | Claim `CONFLICT` | False | none |
-| `RECOVERY_REQUIRED`, `FAILED_FINAL` | Claim outcomes | False | none |
+| `REJECTED_CONFLICT` | Claim `CONFLICT` | False (`retryable: false`, v1.26.0) | none |
+| `RECOVERY_REQUIRED`, `FAILED_FINAL` | Claim outcomes | False (`FAILED_FINAL`: `retryable: false`, v1.26.0) | none |
 | `REJECTED_INVALID` | A requested phase cannot run; checked before the claim | False | none |
 | `REJECTED_OVERLOAD` | Admission timeout | False | none |
 

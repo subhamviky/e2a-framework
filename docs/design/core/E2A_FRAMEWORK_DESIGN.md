@@ -827,7 +827,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `_call_tool` | default (async) | `(tool_name, arguments, config, tenant_id, **kw) → dict` | Delegate to `handler.execute()`; MCP content shape; unknown tool → `isError`. |
 | `__dispatch_jsonrpc` | template | `(request, config, **kw)` | Envelope handling. |
 
-**v1.2.** A tool declares `material = True` for an effect (reached only through `io_modify`). `BaseToolService._get_endpoint` is the protected hook; `get_endpoint` stays as a deprecated alias, and a v1.1 subclass that overrides it keeps precedence with one `DeprecationWarning` (conformance rule D1). `execute(…, ctx=…)` takes the tenant and the deadline from the context. `BaseMCPServer.serve_async` exposes the same JSON-RPC surface to async hosts.
+**v1.2.** A tool declares `material = True` for an effect (reached only through `io_modify`). `BaseToolService._get_endpoint` is the protected hook; `get_endpoint` stays as a deprecated alias, and a v1.1 subclass that overrides it keeps precedence with one `DeprecationWarning` (conformance rule D1). `execute(…, ctx=…)` takes the tenant and the deadline from the context. A tool that sends the user's own token declares `sends_user_token = True`; `io_read` and `io_modify` then pass it the token of `with gateway_user(token, tenant_id=…)` as `gateway_token` (v1.26.0). The token is in no state, setting, log, span, checkpoint or claim. `BaseMCPServer.serve_async` exposes the same JSON-RPC surface to async hosts.
 
 ### 8.7 BaseGovernanceFramework
 
@@ -862,6 +862,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `TokenBudgetStage()` — reads `ctx.setting('max_token_budget')` | screen | `TokenBudgetRefusal` (`ValueError`) |
 | `SandboxStage()` | screen | `SandboxRefusal` (`PermissionError`) |
 | `FirewallStage(injection_patterns, redactions, fields, max_chars, trusted_fields)`: injection patterns in every text of the state, nested too, except `trusted_fields` (v1.24.0); masking and length only in `fields` (default `query`) | screen | `FirewallRefusal` (`PermissionError`) |
+| `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.26.0); one call per different text; masking only in `guardrail_fields` (default `query`) | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
 | `ApprovalStage(required=…)` | decide | `ApprovalRequired` (a `DehydrationInterrupt`): the step pauses |
 | `RedactionStage(redactions, fields)` | egress | — (masks the response) |
 
@@ -1003,7 +1004,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 
 ### 8.17 Test doubles
 
-`InMemoryIdempotencyStore` implements the full claim state machine per `(tenant, key)` with a lock standing in for the conditional write, plus `state_of()` for tests. `InMemoryTransactionalStore` keeps versioned rows and rejects stale fencing tokens. `InMemoryCacheStore` is a dict. `InMemoryLease` issues owner tokens and strictly increasing fencing tokens with expiry on an injectable clock.
+`InMemoryIdempotencyStore` implements the full claim state machine per `(tenant, key)` with a lock standing in for the conditional write, plus `state_of()` for tests. `InMemoryTransactionalStore` keeps versioned rows per table (`table_or_collection_name`, v1.26.0) and rejects stale fencing tokens. `InMemoryCacheStore` is a dict. `InMemoryLease` issues owner tokens and strictly increasing fencing tokens with expiry on an injectable clock.
 
 ### 8.18 Conformance kit (v1.2)
 
@@ -1361,7 +1362,7 @@ These were found by reading the reference against this design. O-1 to O-4 were r
 | O-4 | `BaseAgent.run()` raises the latency SLO after the response and any tool side effect. | A slow run whose tool committed is dead-lettered and settled retryable; a redelivery executes the side effect again (reproduced). | Record the breach without raising once `outcome == COMMITTED`, or settle by outcome before failures.  **Status:** Resolved in v1.1.2 (E-3): the breach is recorded in `state['slo_breached']`, not raised. |
 | O-5 | `LLMOnlyAgent.run()` has no governance gate, no `redact_response()` and no latency SLO. | Model-only requests bypass the semantic firewall and egress masking (the gateway's own sanitiser and DLP still apply). | Mirror the `BaseAgent.run()` governance wiring. |
 | O-6 | `_resolve_tool_call()` creates a new `MCPToolService()` per call on the MCP path. | Each MCP call gets a fresh, empty circuit and retry budget, defeating per-dependency resilience. | Use the cached `_get_tool_service(tool, transport='mcp')`. |
-| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. v1.22.0 requires the tenant; v1.23.0 removes the placeholder vector. The retrieval SLO is still open. |
+| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. v1.22.0 requires the tenant; v1.23.0 removes the placeholder vector. v1.26.0 corrects the documents (E2A-092): `retrieve()` has no latency limit and writes no log entry of its own; the request deadline bounds the request. |
 | O-8 | `BaseToolService.execute()` does not apply `max_latency` (scoped 5.0 s). | Only per-attempt timeouts bound tool calls. | Apply the scoped SLO or document it as per-attempt only. |
 | O-9 | Several registry keys are not read by base classes: `approved_agents`, `approved_tools`, `approved_models`, `max_tokens`, `shadow_mode_enabled`, `shadow_target_pipeline`, `idempotency_store_url`, `rag_top_k`, `hybrid_alpha`, `tool_filter`, `mcp_protocol_version`; some `used_by` texts name retired methods (`__lookup_idempotency_store`). | Allow-lists and shadow mode look enforced but are subclass responsibilities. | Mark them "for subclass use" in the registry or wire them in. |
 | O-10 (resolved in v1.9.0, Section 15.3) | `BaseWorkflow` short-circuit flushes logs locally but does not call `observability_engine`. | Replays and conflicts are invisible in the telemetry backend. | Ship telemetry on the short-circuit path. |
@@ -1489,7 +1490,7 @@ Resolution order for every key: call-time kwargs › config dict › environment
 | Key | Environment variable | Default | Used by |
 |---|---|---|---|
 | `min_confidence` | `MIN_CONFIDENCE` | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
-| `max_latency` | `MAX_LATENCY` | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
+| `max_latency` | `MAX_LATENCY` | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
 | `max_tokens` | `MAX_TOKENS` | 5000 | BaseAgent.run() — token budget per call/workflow |
 | `prompt_template` | `PROMPT_TEMPLATE` | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | `cache_refresh_token` | — | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |

@@ -152,7 +152,7 @@ Method Contract Table
 
 > **NFRViolationError — a Measured Breach, Not a Control-Flow Signal**
 >
-> class NFRViolationError(Exception): raised whenever a measured non-functional requirement is breached — a latency SLO in BaseAgent.run(), BaseRAGPipeline.retrieve(), or BaseToolService.execute() (Section 2.6), or the token budget in BaseGovernanceFramework.__enforce_token_budget() (Section 2.11). Unlike DehydrationInterrupt above, it is not caught separately — it falls through the normal except Exception path in whichever method raised it, so a breach is a regular failure: added to failed_keys, handed to _handle_error(), and routed to the DLQ like any other exception.
+> class NFRViolationError(Exception): raised whenever a measured non-functional requirement is breached — a latency SLO in BaseAgent.run() or BaseToolService.execute() (Section 2.6), or the token budget in BaseGovernanceFramework.__enforce_token_budget() (Section 2.11). Unlike DehydrationInterrupt above, it is not caught separately — it falls through the normal except Exception path in whichever method raised it, so a breach is a regular failure: added to failed_keys, handed to _handle_error(), and routed to the DLQ like any other exception.
 
 ### Configuration — BaseAgent (central registry)
 
@@ -194,14 +194,14 @@ Method Contract Table
 
 | **Access** | **Signature**                                                                     | **Config / kwargs keys**            | **Purpose**                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 |------------|-----------------------------------------------------------------------------------|-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| PUBLIC | retrieve(query, config=None, tenant_id=None, filter=None, **kwargs) -> list | top_k, rag_candidates, embedding_model, max_latency | Template method. Embeds the query with the embedding_model port (without one there is no vector: the index must declare keyword_search, else a ValueError, v1.23.0), runs a hybrid search by handing the index both the raw query text and the query vector, tenant-scoped, evaluates groundedness, returns ranked context. Measures wall-clock latency across the embed → search → rerank sequence, logs a rag_retrieve_complete entry to message_log (when the caller passes one), and raises NFRViolationError if latency exceeds max_latency (kwargs > config > MAX_LATENCY env > 2.0s default) — same pattern as BaseAgent.run() (Section 2.3) and BaseToolService.execute() (Section 2.6). |
+| PUBLIC | retrieve(query, config=None, tenant_id=None, filter=None, **kwargs) -> list | top_k, rag_candidates, embedding_model | Template method. Embeds the query with the embedding_model port (without one there is no vector: the index must declare keyword_search, else a ValueError, v1.23.0), runs a hybrid search by handing the index both the raw query text and the query vector, tenant-scoped, evaluates groundedness, returns ranked context. It has no latency limit and writes no log entry of its own: set the timeout in the client of the index, the embedding model and the reranker. An agent that retrieves in `_prepare` counts the time in its own latency, and after the request deadline it acts no more. |
 | PROTECTED | _search_index(query_text, query_vector, config, tenant_id=None, **kwargs) -> list[dict] | index_name, tenant_index_prefix, top_k, hybrid_alpha | Hybrid keyword (BM25) + vector search; receives BOTH the raw query text and the embedding and owns the fusion (reciprocal-rank or weighted via hybrid_alpha). Namespaces the search to f'{tenant_index_prefix}_{tenant_id}' or an equivalent metadata filter — prevents one tenant's retrieve() from ever surfacing another tenant's documents. The former vector-only signature _search_index(query_vector, ...) no longer exists. |
 | PROTECTED  | _rerank(results, config, **kwargs) -> list                                    | rerank_top_n                        | Re-rank candidate documents before returning.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | PROTECTED  | _evaluate_answer(answer, config, **kwargs) -> float                           | groundedness_threshold              | Evaluate answer quality (RAGAS faithfulness gate).                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### Configuration — BaseRAGPipeline (central registry)
 
-Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'RAG'), resolved kwargs > config > environment variable > default: faithfulness_threshold, rag_top_k, rag_candidates, embedding_model, hybrid_alpha, similarity_metric, index_name, tenant_index_prefix, rerank_top_n, max_latency.
+Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'RAG'), resolved kwargs > config > environment variable > default: faithfulness_threshold, rag_top_k, rag_candidates, embedding_model, hybrid_alpha, similarity_metric, index_name, tenant_index_prefix, rerank_top_n.
 
 ## 2.6 BaseToolService
 
@@ -608,16 +608,16 @@ Graceful shutdown. drain(timeout) stops new admission (new requests are rejected
 | **Access** | **Signature** | **Config / kwargs** | **Behaviour** |
 |---|---|---|---|
 | PUBLIC | process_inference(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, **kwargs) -> Dict | model_id, temperature, max_output_tokens, llm_max_latency, permit_timeout, quota_timeout; kwargs: tools, stop_sequences, response_schema, reasoning_budget, bypass_cache, deadline | Unary template method. Fixed lifecycle: reject if draining or past deadline → sanitise prompts → semantic cache → context budget → KV prefix cache → tool-schema compile → tenant + pod permit (bounded wait) → quota admission (bounded wait) → upstream call under min(llm_max_latency, remaining deadline) → output framing → egress DLP → usage accounting → quota settlement. tenant_id is required (ValueError if absent — never defaulted). Never raises a request failure past this boundary: errors return {'status': 'FAILED', 'error', 'error_type', 'physical_success': False}, append idempotency_key or correlation_id to failed_keys, and call _handle_error(). DehydrationInterrupt is re-raised unchanged. Always returns the physical_success contract (Section 2.15). |
-| PUBLIC | process_inference_stream(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, include_result=False, **kwargs) -> AsyncGenerator[str, and one dict with include_result] | dlp_enabled, dlp_holdback_chars, llm_max_retries, llm_retry_on | Server-streaming sibling. Same admission, retry rules (until the first piece is shown, v1.25.0) and failure bookkeeping, then yields DLP-screened text chunks. The text has no place for a failure, so a failure is recorded (failed_keys + _handle_error) and re-raised to the consumer. |
+| PUBLIC | process_inference_stream(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, include_result=False, **kwargs) -> AsyncGenerator[str, and one dict with include_result] | dlp_enabled, dlp_holdback_chars, llm_max_retries, llm_retry_on | Server-streaming sibling. Same admission, retry rules (until the first piece is shown, v1.25.0) and failure bookkeeping, then yields DLP-screened text chunks. The text has no place for a failure, so a failure is recorded (failed_keys + _handle_error, and since v1.26.0 record_inference, as for a failed unary call) and re-raised to the consumer. |
 | PROTECTED | _manage_context_budget(messages, budget, reasoning_budget, config, **kwargs) -> list | context_budget | Working-set management. System and priority-0 messages are pinned; the last turn and priority-1 messages are active; remaining history is kept newest-first as one contiguous recent window, conversation order preserved. Pinned + active alone exceeding the budget raises NFRViolationError — never silent truncation. |
 | PROTECTED | _apply_kv_caching(messages, tenant_id, config, **kwargs) -> Optional[str] | enable_context_caching, min_cache_threshold | Static prefixes at or above the threshold get a deterministic, tenant-scoped cache-handle name. The handle is a request to the vendor transport, which creates or reuses the real provider-side cache. |
 | PROTECTED | _compile_tool_schemas(tools, config, **kwargs) -> list | — | Normalises caller tool specs to the canonical vendor-neutral declaration {name, description, parameters}. Mapping to a provider wire format is the subclass's job. |
-| PROTECTED (async hooks) | _check_semantic_cache(messages, config, tenant_id=None) / _store_semantic_cache(messages, payload, config, tenant_id=None) | enable_semantic_cache | Tenant-scoped similarity lookup and write-through against a BaseCacheStore. Default: no cache. Skipped when tools are supplied or bypass_cache is set; a hit returns cached_semantic_hit=True with tokens_used=0. |
+| PROTECTED (async hooks) | _check_semantic_cache(messages, config, tenant_id=None) / _store_semantic_cache(messages, payload, config, tenant_id=None) | enable_semantic_cache | Tenant-scoped similarity lookup and write-through against a BaseCacheStore. Default: no cache. Skipped when tools are supplied or bypass_cache is set; a hit returns cached_semantic_hit=True with tokens_used=0, also in `metadata`, and without the usage of the stored call, so it costs the agent's budget nothing (v1.26.0). |
 | PROTECTED (async hook) | _acquire_shared_quota(tokens, tenant_id, config, **kwargs) -> bool / _release_shared_quota(tokens, tenant_id, config, **kwargs) -> None | — | Optional fleet-wide quota check and its matching release, called on the refund path. Defaults admit and do nothing. |
 | PROTECTED | _emit_metric(kind, name, value, dimensions=None) -> None | — | Hook (default no-op): forward a metric from the E2A_METRICS catalogue — e2a.llm.inflight, e2a.llm.permit_wait_seconds, e2a.llm.quota_wait_seconds, e2a.admission.rejected_total, e2a.cancellation.cleanup_total — to the telemetry backend. |
 | PUBLIC (lifecycle) | async drain(timeout=None, config=None) -> bool / ready (property) / inflight (property) | drain_timeout_seconds | Graceful shutdown support, not a third inference entry point: stop admitting, wait for in-flight work, report readiness. Returns True when everything finished within the bound. |
 | PROTECTED | _format_and_validate_output(raw, response_schema, model_id, cached_hit, correlation_id, tenant_id, config) -> dict | response_schema | Frames the provider result: text, or tool_calls with action TOOL_CALL_DETECTED, or structured_output parsed against response_schema (a parse failure sets physical_success False). |
-| PROTECTED | _redact_sensitive(text) -> (str, int) | dlp_enabled, dlp_mask_email | Egress DLP: SSN, Luhn-validated card numbers and bearer tokens replaced by a marker. Email addresses are not masked unless dlp_mask_email is true (v1.23.0). Best-effort pattern gate; strict egress belongs to BaseGovernanceFramework. |
+| PROTECTED | _redact_sensitive(text) -> (str, int) | dlp_enabled, dlp_mask_email | Egress DLP: SSN, Luhn-validated card numbers and bearer tokens replaced by a marker. Email addresses are not masked unless dlp_mask_email is true (v1.23.0). The texts in structured_output, nested ones too, are masked in the same way (v1.26.0); field names and numbers stay. Best-effort pattern gate; strict egress belongs to BaseGovernanceFramework. |
 | PROTECTED | _estimate_tokens(message) -> int / _resolve_param(key, config, kwargs) / _handle_error(error, messages, config, **kwargs) | all keys in the table below | Token estimate (~4 chars per token), kwargs > config > env > default resolution, and error logging. Each may be specialised. |
 | PRIVATE | __sanitize_prompts(messages) / __admit_quota(...) / __settle_quota(quota, dispatched, used) / __concurrency_permit(...) / __tenant_entry(...) / __bounded_acquire(...) / __stream_with_dlp(...) / __track_usage(prepared, raw) / __extras(kwargs, *explicit) | — | Framework-owned, never overridden. Injection screening, dual token-bucket admission and refund, tenant + pod permits, holdback-window stream redaction, usage accounting (provider-reported tokens preferred, ~4 chars per token fallback), and a guard that no keyword is ever supplied twice to a hook. |
 | ABSTRACT | _dispatch_upstream_call(messages, model_id, temperature, max_tokens, tools, stop_sequences, cache_handle, config, **kwargs) -> dict | model_id, speculative_model | The vendor transport — one concrete subclass per provider. Executes one model call, creates or reuses the provider-side cache for cache_handle, maps canonical tool declarations to the wire format, and owns any model-fallback cascade. Returns {'text', 'metadata': {'tokens_used'}} and/or {'tool_calls': [...]}. |
@@ -901,9 +901,24 @@ A hook declares only the parameters it uses (`state`, `ctx`, `io_read`, `io_modi
 | `kwargs['failed_keys'].append(key)` | `failed_keys.add(key)` |
 | `_evaluate_output`, `_fallback`, `_apply_policy`, `_handle_error` always abstract | `_evaluate_output` / `_fallback` only with a model step, and then both: a missing one is refused before the model is called (v1.24.0); the others have defaults |
 | Tool class without a kind | `material = True` on a tool with an effect (reached only through `io_modify`). It is sent once; add `honours_idempotency_key = True` only when the receiving system recognises a repeated key, and it is retried (v1.23.0) |
+| A gateway tool that needs the user's own token (`gateway_token`) | `with gateway_user(token, tenant_id='acme'): workflow.execute(...)`; the tool declares `sends_user_token = True` (v1.26.0). See below |
 | `get_endpoint(self, config, tenant_id, **kw)` override | `_get_endpoint(...)` (the old name is deprecated, rule D1) |
 | Workflow hooks `(self, state, config=None, **kwargs)` | `_generate_idempotency_key(self, state, ctx)`, `_handle_error(self, error, state, ctx)`, `_requires_idempotency_claim(self, state, ctx)`, `_request_fingerprint(self, state, ctx)`; `_build_workflow(self, ctx)` |
 | Tools looked up through `_get_tool_service` | The accessors use `config['tools']` ({name: tool service}) and `config['resources']` |
+
+**The user's own token (v1.26.0).** A gateway tool with `require_user` refuses a call without the token of the person who asks. The caller gives it for one block:
+
+```python
+from e2a import gateway_user
+
+with gateway_user(user_token, tenant_id=identity.tenant_id):       # both from the verified request
+    workflow.execute(state, config)
+```
+
+- Only tools that declare `sends_user_token = True` get it, and only in requests of that tenant. Without a block the tool refuses, as before.
+- The token ends with the block. It is in no state, setting, log, span, checkpoint, claim or trajectory. If a tool's answer or error repeats it, `[USER_TOKEN]` stands there instead.
+- A paused workflow does not keep it. Give `resume()` its own block, with the token of the person on whose behalf the workflow continues.
+- A thread that you start inside the block has no token. Open the block in the thread that runs the workflow.
 
 ```python
 import json
@@ -1112,8 +1127,7 @@ class DehydrationInterrupt(Exception):
  
 class NFRViolationError(Exception):
     """Raised whenever a measured non-functional requirement is breached —
-    a latency SLO in BaseAgent.run() / BaseRAGPipeline.retrieve() /
-    BaseToolService.execute(), a capacity rejection or token-budget
+    a latency SLO in BaseAgent.run() / BaseToolService.execute(), a capacity rejection or token-budget
     exhaustion in BaseGovernanceFramework. Unlike DehydrationInterrupt, not
     caught separately — falls through the normal except Exception path, so
     a breach is a regular failure: added to failed_keys, handed to
@@ -1408,7 +1422,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('strict_mode', 'VALIDATION_STRICT_MODE', True, _to_bool, 'Validation', 'BaseValidationService.validate()'),
     # -- Agents --
     _k('min_confidence', 'MIN_CONFIDENCE', 0.85, float, 'Agents', 'BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold'),
-    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
+    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
     _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
     _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),
@@ -4812,7 +4826,7 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
 | min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
-| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
+| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
 | max_tokens | MAX_TOKENS | 5000 | BaseAgent.run() — token budget per call/workflow |
 | prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |

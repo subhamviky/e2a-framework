@@ -274,6 +274,8 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status in (ClaimStatus.CONFLICT, ClaimStatus.FAILED_FINAL):
+                        result['retryable'] = False      # v1.26.0 (E2A-094): the same request gets this answer again
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -377,7 +379,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(generator_result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -460,6 +463,19 @@ class AIDLCPipelineOrchestrator:
                         f"({' or '.join(INHERITED_GENERATOR_TYPES)}), got {gtype!r}")
         return None
 
+    def __scan_paths(self, generator_result, config) -> List[str]:
+        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
+        Without a reported file the scan is left to the project's _run_static_security_scans()."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        root = (generator_result.get('scaffold_result') or {}).get('project_root')
+        paths = [root] if root else []
+        for path in (*(generator_result.get('generated_files') or ()), generator_result.get('abstract_class_path')):
+            if path and not (root and Path(path).resolve().is_relative_to(Path(root).resolve())):
+                paths.append(path)
+        return list(dict.fromkeys(str(p) for p in paths))
+
     def __trigger_compensation(self, result, config, correlation_id=None):
         compensator = config.get('saga_compensator') or AIDLCSagaCompensator()
         compensator.compensate(result, config, correlation_id=correlation_id)
@@ -527,11 +543,11 @@ Before the claim, `__request_problem()` rejects a malformed request (including `
 | (pre-check fails) | `REJECTED_INVALID` | `False` | The request is malformed or asks for A2C without an inherited generator; nothing was claimed or run |
 | `REPLAY` | `SKIPPED_IDEMPOTENT` | `True` | An identical build already completed; nothing is rebuilt |
 | `IN_PROGRESS` | `SKIPPED_IN_PROGRESS` | `False` | Another caller is building it right now; poll or retry later |
-| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request |
+| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request (`retryable: false`, v1.26.0) |
 | `RECOVERY_REQUIRED` | `RECOVERY_REQUIRED` | `False` | A prior owner's lease expired or its outcome is unknown; the reconciler decides, never a blind rebuild |
-| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record |
+| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record (`retryable: false`, v1.26.0) |
 
-The claim is settled in the `finally` block **after** compensation: `complete()` on success, `fail(retryable=True)` otherwise. The key is therefore never claimable while its half-built artifacts are still being cleaned up. A failed build is retryable under the same key, and the retry starts from a clean slate. Duplicate outcomes never populate `failed_keys`, so they are neither compensated nor dead-lettered.
+The claim is settled in the `finally` block **after** compensation: `complete()` on success, `fail(retryable=True)` otherwise. The key is therefore never claimable while its half-built artifacts are still being cleaned up. A failed build is retryable under the same key, and the retry starts from a clean slate once you implement the deletions (Section 7): the default clean-up deletes nothing, and the claim is released all the same. Duplicate outcomes never populate `failed_keys`, so they are neither compensated nor dead-lettered.
 
 ### 5.2 Build Admission and Fairness
 
@@ -551,7 +567,7 @@ Every model call a phase makes goes through `config['llm_service']` (`BaseLLMAge
 
 ## 6. AIDLCStaticPipeline — Phase C's BasePipeline Subclass
 
-Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy.
+Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy. The built-in secret scan of `run_pipeline()` reads the files that Phase A reports for this build (`project_root`, `generated_files`, `abstract_class_path`), and not `src` of the folder that the service runs in (v1.26.0). `secret_scan_paths: []` still turns it off.
 
 ```python
 class AIDLCStaticPipeline(BasePipeline):
@@ -896,6 +912,7 @@ import time
 import hashlib
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 
 from e2a_base import (BasePipeline, resolve_config, ClaimStatus, BaseIdempotencyStore,
@@ -1158,6 +1175,8 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status in (ClaimStatus.CONFLICT, ClaimStatus.FAILED_FINAL):
+                        result['retryable'] = False      # v1.26.0 (E2A-094): the same request gets this answer again
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -1261,7 +1280,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(generator_result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -1343,6 +1363,19 @@ class AIDLCPipelineOrchestrator:
                 return (f"a2c_sdlc.enabled needs an inherited generator in the harness "
                         f"({' or '.join(INHERITED_GENERATOR_TYPES)}), got {gtype!r}")
         return None
+
+    def __scan_paths(self, generator_result, config) -> List[str]:
+        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
+        Without a reported file the scan is left to the project's _run_static_security_scans()."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        root = (generator_result.get('scaffold_result') or {}).get('project_root')
+        paths = [root] if root else []
+        for path in (*(generator_result.get('generated_files') or ()), generator_result.get('abstract_class_path')):
+            if path and not (root and Path(path).resolve().is_relative_to(Path(root).resolve())):
+                paths.append(path)
+        return list(dict.fromkeys(str(p) for p in paths))
 
     def __trigger_compensation(self, result, config, correlation_id=None):
         compensator = config.get('saga_compensator') or AIDLCSagaCompensator()
