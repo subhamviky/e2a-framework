@@ -18,6 +18,7 @@ import time
 import hashlib
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 
 from e2a_base import (BasePipeline, DehydrationInterrupt, PhysicalOutcome, resolve_config, ClaimStatus, BaseIdempotencyStore,
@@ -301,6 +302,8 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status in (ClaimStatus.CONFLICT, ClaimStatus.FAILED_FINAL):
+                        result['retryable'] = False      # v1.26.0 (E2A-094): the same request gets this answer again
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -416,7 +419,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(generator_result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -537,6 +541,19 @@ class AIDLCPipelineOrchestrator:
         if missing:
             return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
         return None
+
+    def __scan_paths(self, generator_result, config) -> List[str]:
+        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
+        Without a reported file the scan is left to the project's _run_static_security_scans()."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        root = (generator_result.get('scaffold_result') or {}).get('project_root')
+        paths = [root] if root else []
+        for path in (*(generator_result.get('generated_files') or ()), generator_result.get('abstract_class_path')):
+            if path and not (root and Path(path).resolve().is_relative_to(Path(root).resolve())):
+                paths.append(path)
+        return list(dict.fromkeys(str(p) for p in paths))
 
     def __trigger_compensation(self, result, config, correlation_id=None):
         """Undo what this run wrote. False when the clean-up itself failed (v1.22.0, E2A-055): the caller

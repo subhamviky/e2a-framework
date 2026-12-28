@@ -448,6 +448,50 @@ def test_e2a_090_a_token_that_cannot_be_sent_is_refused_without_quoting_it(token
     assert 'a b' not in str(refused.value)
 
 
+# ------------------------------------------------------------------ the build pipeline (E2A-094, E2A-095)
+@pytest.mark.parametrize('settle, phase', [('complete', 'REJECTED_CONFLICT'), ('fail', 'FAILED_FINAL')])
+def test_e2a_094_a_claim_that_refuses_for_good_is_not_retryable(aidlc, settle, phase):  # noqa: F811
+    class Store(InMemoryIdempotencyStore):
+        def claim(self, key, config=None, **kw):          # one fingerprint for the claim that is already there
+            return super().claim(key, config, **{**kw, **({} if settle == 'complete' else {'fingerprint': None})})
+    store = Store()
+    store.claim('aidlc:pay:python:?:?', tenant_id='t', owner='o', **({'fingerprint': 'other'} if settle == 'complete' else {}))
+    if settle == 'complete':
+        store.complete('aidlc:pay:python:?:?', {}, tenant_id='t', owner='o')
+    else:
+        store.fail('aidlc:pay:python:?:?', retryable=False, tenant_id='t', owner='o')
+    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
+    static = type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
+    refused = aidlc.build(static_pipeline=static, idempotency_store=store)
+    assert refused['phase_reached'] == phase and refused['success'] is False and refused['retryable'] is False
+    assert G2C.built == 0 and refused['failed_keys'] == []
+
+
+def test_e2a_095_the_secret_scan_reads_the_build_and_not_the_current_folder(aidlc, tmp_path, monkeypatch):  # noqa: F811
+    leak = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n'
+    service, project, shared = tmp_path / 'service', tmp_path / 'project', tmp_path / 'common'
+    for folder in (service / 'src', project / 'src', shared):
+        folder.mkdir(parents=True)
+    (service / 'src' / 'own.py').write_text(leak)
+    monkeypatch.chdir(service)
+    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
+    static = type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
+
+    def build(**config):
+        G2C.answer = {'success': True, 'status': 'generated', 'generated_files': [str(project / 'src' / 'agent.py'), str(shared / 'gen.py')],
+                      'abstract_class_path': str(shared / 'base.py'), 'scaffold_result': {'success': True, 'project_root': str(project)}}
+        return aidlc.build(static_pipeline=static, fleet_replica_count=1, **config)
+    assert build()['success']
+    (project / 'src' / 'agent.py').write_text(leak)
+    (shared / 'gen.py').write_text(leak)
+    (shared / 'other_project.py').write_text(leak)        # beside this build's file, and not a part of it
+    found = build()['pipeline_report']['secret_findings']
+    assert found == [f'{project / "src" / "agent.py"}:1: aws_access_key_id', f'{shared / "gen.py"}:1: aws_access_key_id']
+    assert build(secret_scan_paths=[])['success']         # switched off
+    G2C.answer = {'success': True, 'status': 'generated'}
+    assert aidlc.build(static_pipeline=static, fleet_replica_count=1)['success']
+
+
 # ------------------------------------------------------------------ documents (E2A-092)
 def test_e2a_092_the_environment_example_is_generated_from_the_registry():
     assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == env_example()
