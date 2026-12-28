@@ -22,7 +22,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
-from .llm_types import ModelResult, Usage
+from .llm_types import ModelResult, Usage, estimate_message_tokens
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
 from .config import is_set, resolve_config
@@ -669,10 +669,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     # PROTECTED hooks — fully implemented; override only to specialise
     # ----------------------------------------------------------------
     def _estimate_tokens(self, message: Dict[str, Any]) -> int:
-        # v1.26.0: the name and the arguments of a tool call are input too
-        calls = ''.join(str(c.get('name', '')) + json.dumps(c.get('arguments', {}), ensure_ascii=False, default=str)
-                        for c in message.get('tool_calls') or [])
-        return (len(str(message.get('content', ''))) + len(calls)) // 4 + 4
+        return estimate_message_tokens(message)        # v1.26.0: tool calls count too
 
     @staticmethod
     def _message_groups(messages) -> List[List[int]]:

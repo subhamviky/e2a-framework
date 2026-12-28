@@ -2,7 +2,7 @@
 import hashlib
 import json
 import time
-from dataclasses import asdict
+from dataclasses import asdict, fields, replace
 from datetime import datetime, timezone
 from math import isfinite
 from uuid import uuid4
@@ -19,9 +19,16 @@ except ImportError:
 
 from .firestore import FirestoreBackend
 
+try:
+    from e2a.conversation import ENTRY_STATUSES, clean_turn
+except ImportError:                                  # a core before v1.27.0 has no turn entries
+    ENTRY_STATUSES, clean_turn = ('',), None
+
 MAX_MESSAGES = 128
 MAX_PARTICIPANTS = 32
 MAX_BYTES = 16_384
+MAX_TURN_BYTES = 262_144        # a whole turn with its tool results; a Firestore document holds 1 MiB
+_FIELDS = {f.name for f in fields(ConversationMessage)}
 
 
 def _key(*parts):
@@ -48,8 +55,15 @@ def _encode(message, redact):
     if type(text) is not str:
         raise ValueError('redaction failed')
     clean = ConversationMessage(message.message_id, text, message.evidence, message.workflow)
-    payload = json.dumps(asdict(clean), ensure_ascii=False).encode()
-    if len(payload) > MAX_BYTES:
+    limit = MAX_BYTES
+    if clean_turn is not None:
+        if message.status not in ENTRY_STATUSES:
+            raise ValueError('invalid status')
+        clean = replace(clean, turn=clean_turn(message.turn, redact), status=message.status)
+        limit = MAX_TURN_BYTES if clean.turn else MAX_BYTES
+    body = {k: v for k, v in asdict(clean).items() if k not in ('turn', 'status') or v}     # as before without a turn
+    payload = json.dumps(body, ensure_ascii=False).encode()
+    if len(payload) > limit:
         raise ValueError('message too large')
     return clean, payload
 
@@ -58,7 +72,9 @@ def _decode(payload):
     data = json.loads(payload)
     workflow = WorkflowRef(**data['workflow']) if data['workflow'] else None
     return ConversationMessage(data['message_id'], data['text'],
-                               tuple(EvidenceRef(**e) for e in data['evidence']), workflow)
+                               tuple(EvidenceRef(**e) for e in data['evidence']), workflow,
+                               **{k: tuple(data[k]) if k == 'turn' else data[k]
+                                  for k in ('turn', 'status') if k in data and k in _FIELDS})
 
 
 class FirestoreConversationStore:

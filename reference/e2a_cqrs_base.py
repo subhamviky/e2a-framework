@@ -21,7 +21,8 @@ from e2a_base import (resolve_config,   # central config registry (E2A_CONFIG) â
                       PhysicalOutcome, _DETERMINISTIC_ERRORS,   # shared concurrency contracts
                       DehydrationInterrupt, NFRViolationError)   # v1.20.0: one definition for both profiles
 from e2a.observability import BaseObservability as _AgenticObservability
-from e2a.ports import BaseCheckpointStore, complete_claim, save_checkpoint
+from e2a.ports import (BaseCheckpointStore, approval_expiry, complete_claim, decision_reason, expire_checkpoint,
+                       save_checkpoint)
 from e2a.workflows import ResumeRefused
 
 logging.basicConfig(level=logging.INFO)
@@ -256,7 +257,7 @@ class BaseValidationService(ABC, _PropagationMixin):
 # 4. Orchestration (Tier 2 Compute) â€” BaseOrchestrator
 # ==================================================
 # written by a pause and by resume(); removed from every incoming request
-_APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id')
+_APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id', 'decision_reason')
 
 
 class BaseOrchestrator(ABC, _PropagationMixin):
@@ -276,11 +277,13 @@ class BaseOrchestrator(ABC, _PropagationMixin):
     def resume(self, checkpoint_id: str, decision: Dict[str, Any], config: Dict[str, Any] = None,
                tenant_id: str = None, **kwargs) -> Dict[str, Any]:
         """Public entry point (v1.22.0, E2A-009): decide a command that waits for approval, as
-        BaseWorkflow.resume() does. decision = {'approved': bool, 'decided_by': str}. The checkpoint
+        BaseWorkflow.resume() does. decision = {'approved': bool, 'decided_by': str,
+        'reason': str (optional)}. The checkpoint
         belongs to this tenant and is decided exactly once; the decider is not the requester. An
         approved command runs from its start with the stored request, under its original key. A
         rejected one runs nothing. Needs config['checkpoint_store'] (a BaseCheckpointStore).
-        Raises ResumeRefused (code UNKNOWN_CHECKPOINT | ALREADY_DECIDED | DECIDER_REFUSED)."""
+        Raises ResumeRefused (code UNKNOWN_CHECKPOINT | ALREADY_DECIDED | APPROVAL_EXPIRED |
+        DECIDER_REFUSED)."""
         config = config or {}
         if not tenant_id:
             raise ValueError('resume(): a tenant_id is required')
@@ -290,8 +293,12 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         checkpoint = store.load(checkpoint_id, config, tenant_id=tenant_id)
         if checkpoint is None:
             raise ResumeRefused(f'no checkpoint {checkpoint_id} for this tenant', 'resume', code='UNKNOWN_CHECKPOINT')
-        if checkpoint['status'] != 'PENDING':
+        if checkpoint['status'] not in ('PENDING', 'EXPIRED'):
             raise ResumeRefused(f'checkpoint {checkpoint_id} was already decided', 'resume', code='ALREADY_DECIDED')
+        reason = decision_reason(decision)
+        if expire_checkpoint(store, checkpoint, config):
+            raise ResumeRefused(f'the time to decide checkpoint {checkpoint_id} is over', 'resume',
+                                code='APPROVAL_EXPIRED')
         if not self._authorize_decision(checkpoint, decision, config, **kwargs):
             raise ResumeRefused('the decider may not decide this checkpoint' + (
                 '' if checkpoint.get('requested_by') else
@@ -299,14 +306,14 @@ class BaseOrchestrator(ABC, _PropagationMixin):
                 'resume', code='DECIDER_REFUSED')
         approved = decision.get('approved') is True
         if not store.decide(checkpoint_id, 'APPROVED' if approved else 'REJECTED', decision.get('decided_by'),
-                            config, tenant_id=tenant_id):
+                            config, tenant_id=tenant_id, **reason):
             raise ResumeRefused(f'checkpoint {checkpoint_id} was decided concurrently', 'resume',
                                 code='ALREADY_DECIDED')
         state = dict(checkpoint['state'], tenant_id=tenant_id, checkpoint_id=checkpoint_id,
                      approved_by=decision.get('decided_by'))
         if not approved:
             state.pop('approved_by')
-            state.update(status='REJECTED', message_log=[], failed_keys=[])
+            state.update(status='REJECTED', message_log=[], failed_keys=[], **reason)
             return state
         return self.__run(state, config, dict(kwargs, idempotency_key=checkpoint['idempotency_key']), approved=True)
 
@@ -339,11 +346,12 @@ class BaseOrchestrator(ABC, _PropagationMixin):
             logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
                             'check will refuse every decision', type(self).__name__)
         # v1.23.0 (E2A-013): the same command sent again while it waits keeps its one approval task
+        now = time.time()
         state['checkpoint_id'] = save_checkpoint(
             store, {'tenant_id': ctx['tenant_id'], 'status': 'PENDING', 'step': None,
                     'state': request, 'idempotency_key': ctx['idempotency_key'],
                     'correlation_id': ctx['correlation_id'], 'requested_by': requester, 'reason': reason,
-                    'created_at': time.time()},
+                    'created_at': now, 'expires_at': approval_expiry(config, now)},
             [ctx['idempotency_key'], None, self._request_fingerprint(request, config), requester], config)
 
     def __run(self, state, config, kwargs, approved=False):

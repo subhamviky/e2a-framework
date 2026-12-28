@@ -56,7 +56,7 @@ Each row names the class or method that does the work and a test that exercises 
 | A8 | Overload, one tenant starving the others | `InflightLimiter` / `CapacityStage`, per-tenant permits, `validate_capacity`; a bounded wait, then a typed `AdmissionTimeout` or `BulkheadFullError` | [test_governance_stages](tests/test_governance_stages.py), [smoke](reference/smoke_test_concurrency.py) |
 | A9 | Cache stampede | `BaseCacheStore.get_or_load` (single flight) | [smoke](reference/smoke_test_concurrency.py) |
 | A10 | Slow paths | A `Deadline` per request; `max_latency` raises `NFRViolationError` | [test_governance_stages](tests/test_governance_stages.py) |
-| A11 | A crash in the middle of a workflow | `BaseCheckpointStore`; `BaseWorkflow.resume` (refuses a changed definition) | [port contract](tests/test_port_contract.py), [test_workflow_steps](tests/test_workflow_steps.py) |
+| A11 | A crash in the middle of a workflow | `BaseCheckpointStore`; `BaseWorkflow.resume` (refuses a changed definition); for a chat, `run_turn` | [port contract](tests/test_port_contract.py), [test_workflow_steps](tests/test_workflow_steps.py) |
 | A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN` parks the key; `BaseReconciliationService.reconcile` asks the system of record; never a blind retry | [smoke](reference/smoke_test_concurrency.py) |
 | A13 | A spoofed tenant or caller | `ClaimMapIdentityResolver` takes the tenant from verified claims, not the body; `require_roles` per action | [test_v170](tests/test_v170.py), [test_v180](tests/test_v180.py) |
 | A14 | Secrets in code or configuration | The literal-secret rule; `BaseCredentialProvider`; the release gate's `scan_secrets` | [test_v170](tests/test_v170.py), [test_release_gate](tests/test_release_gate.py) |
@@ -95,19 +95,19 @@ These are tested contracts in a reference implementation with synthetic data, no
 
 ## Install
 
-**Install the current tag, `v1.26.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
+**Install the current tag, `v1.27.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
 
 
-    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.26.0"
+    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.27.0"
 
-Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.26.0" }`.
+Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.27.0" }`.
 The framework is the `e2a` package (`from e2a import BaseAgent, BaseWorkflow, Steps, Step`); the release
 gate is `from e2a.release import ProjectReleaseGate`; the `e2a_base` module re-exports the same names. Since v1.3 hooks use the v1.2 signature (`state, ctx, …`).
 
 **Production adapters (e2a-adapters, since v1.4.0):** DynamoDB (v1.4.0), Firestore and Cosmos DB (v1.5.0)
 implementations of the idempotency, transactional, lease and checkpoint ports; since v1.7.0 also the brokers
 (SQS/SNS, Pub/Sub, Service Bus), the secret stores and the cloud profiles `aws`, `gcp`, `azure`, in [`adapters/`](adapters/README.md),
-a separate distribution. Install it from the same Git tag. Its Python package version at `v1.26.0` is still `1.16.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.26.0#subdirectory=adapters"`;
+a separate distribution. Install it from the same Git tag. Its Python package version at `v1.27.0` is `1.17.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.27.0#subdirectory=adapters"`;
 pick the extras you need).
 Every adapter passes the port contract kit, `e2a.port_contract`.
 
@@ -119,7 +119,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.26.0` is still `1.24.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.27.0` is still `1.24.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -181,7 +181,8 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.26.0` (current; an approval covers only what the approver saw; a tool call and its results stay together in the context budget) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
+| `v1.27.0` (current; a chat turn runs once and is stored whole; a history window; approvals that end) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
+| `v1.26.0` (an approval covers only what the approver saw; a tool call and its results stay together in the context budget) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
 | `v1.25.0` (a search filter for rights inside one tenant, late index events, streams with a retry and a result, spans, critical evaluation cases) | `v1.20.0` pins it | No DSA change |
 | `v1.24.0` (injected text is found in every field; amounts, `NaN` scores and tenant names with `#` are told apart) | Follows in A2C's changelog | No DSA change |
 | `v1.23.0` (what was not checked, not deleted or not read is reported; one approval task per request) | The AI-DLC build needs a `static_pipeline` | No DSA change |

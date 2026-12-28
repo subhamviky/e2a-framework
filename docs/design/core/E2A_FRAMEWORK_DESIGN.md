@@ -522,7 +522,7 @@ An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [t
 | `BaseObservability` | Abstract | Enrich, derive metrics, ship logs/metrics/traces. |
 | `BaseValidationService`, `ValidationResult` | Abstract / value | T1 validation and ABAC entitlement. |
 | `OrderOpsValidationService` | Reference | Example validator registry. |
-| `BasePromptRegistry`, `BaseMemoryManager`, `BaseSchemaTransformer` | Interface | Prompt store, history pruning, payload upcasting. |
+| `BasePromptRegistry`, `BaseMemoryManager`, `BaseSchemaTransformer` | Interface | Prompt store, history pruning, payload upcasting. `SlidingWindowMemory` (v1.27.0) implements the pruning. |
 | `BaseWebhookDispatcher` | Abstract | Signed outbound notifications. |
 | **Concurrency and resilience** | | |
 | `Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `LeaseHandle`, `PhysicalOutcome` | Value | Shared concurrency vocabulary. |
@@ -650,7 +650,7 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `Route` | value | `(name, by, agents, default=None, when=None, stop_if=None, material=False)` | One agent chosen by `state[by]`; no match and no default → `ValueError`. |
 | `Steps` | value | `(*steps)` | Ordered, unique names; `claim_at` = the first material step (else 0). No loops, parallel branches or graphs. |
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
-| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. |
+| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. Since v1.27.0 `approval_ttl_seconds` ends a wait (`APPROVAL_EXPIRED`), and `decision["reason"]` is stored with the decision. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
 | `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. Since v1.26.0 an approved agent that calls a model and has `_act` is refused (`MODEL_AFTER_APPROVAL`), see §9.3. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
@@ -899,7 +899,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | Class | Method | Contract |
 |---|---|---|
 | `BasePromptRegistry` | `get_prompt(prompt_id, version='latest', tenant_id=None, config=None, **kw)` | Returns an object with `render(**variables) → str`; prompts change by GitOps without a rebuild. |
-| `BaseMemoryManager` | `prune(message_history, max_tokens, config=None, **kw) → list` | Strategy is subclass-owned; composed into `_build_messages()`; agentic profile only. |
+| `BaseMemoryManager` | `prune(message_history, max_tokens, config=None, **kw) → list` | Strategy is subclass-owned; composed into `_build_messages()`; agentic profile only. Since v1.27.0 `SlidingWindowMemory` keeps the newest `memory_window_turns` turns whole. |
 | `BaseSchemaTransformer` | `upcast(payload, from_version, to_version, config=None, **kw) → dict` | Structural version transform at deserialisation. |
 | `BaseWebhookDispatcher` | `dispatch(webhook_url, payload, config=None, correlation_id=None, **kw) → dict` | Sign once, try `_deliver()` up to `max_retries`; returns `DELIVERED` / `FAILED` with attempt count. Hooks: `_sign_payload()`, `_deliver()`. |
 
@@ -1016,6 +1016,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | R1 | error | A subclass overrides a framework-owned public method or a framework-private (`__`) method. |
 | R2 | warning (error with `--strict`; the default from v1.3) | Code outside a class calls that class's protected hook. |
 | R3 | info | An extra public method: allowed if it is a capability (its own caller or trigger, its own guarantees). Framework data attributes (`stages`, `tool_policy`) are not findings. |
+| R4 | info | A step with `material=True` while no checked file names `ApprovalStage` (v1.27.0). |
 | D1 | warning | A subclass overrides a public method that became a hook in v1.2 (`get_endpoint`). |
 
 `python -m e2a.conformance src/ [--strict] [--quiet]` exits 1 on an error. `AgentContract` is a pytest kit: `run()` never raises on a hook error; a model step below `min_confidence` falls back and commits nothing; nothing material after the deadline; the request tenant reaches the result. `BasePipeline._verify_scaffold_contracts` runs the rules over `conformance_paths` (findings in `self.conformance_findings`) and no longer requires one public method per class.
@@ -1065,6 +1066,43 @@ Ordering matters: messages are built before the governance gate (so the firewall
 *Figure 22 — Declared steps, one claim, a pause and resume()*
 
 **What an approval covers (v1.26.0).** The approval stage runs before the model step, and `resume()` runs the paused step from its start. An agent that calls a model and then acts on the answer would therefore choose the amount after the decision. `BaseAgent.run()` refuses this before the model is called: `MODEL_AFTER_APPROVAL`, not retryable, nothing posted. Use two steps. The first lets the model propose and writes the proposal into the state. The second has no model step, needs the approval, and posts what the checkpoint shows. An agent whose `_act` takes nothing from the answer sets `act_uses_model_output = False`.
+
+**An approval ends (v1.27.0).** With `approval_ttl_seconds` the checkpoint gets `expires_at`. There is no timer. The first decision, or the first repeat of the request, after that moment stores `EXPIRED` as one conditional write and runs nothing. The code is `APPROVAL_EXPIRED`. A repeat then opens a new approval task. An effect that an earlier step committed stands, and its claim completes.
+
+### 9.3.1 A chat turn around a workflow (v1.27.0)
+
+`run_turn()` in `e2a.turns` connects a `ConversationStore` with a workflow. The decision record is [ADR 0015](../../engineering/adr/0015-a-chat-turn-is-reserved-and-stored-whole.md).
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant T as run_turn
+  participant S as ConversationStore
+  participant W as BaseWorkflow
+  C->>T: turn_id, question
+  T->>S: load
+  alt the turn has a result
+    T-->>C: REPEATED, nothing runs
+  else the turn is reserved
+    T-->>C: UNRESOLVED, nothing runs
+  else new turn
+    T->>S: append the reservation (compare and append)
+    T->>W: execute(history window, key of the turn)
+    W-->>T: answer, or a paused checkpoint
+    T->>S: append the whole turn, redacted
+    T-->>C: DONE
+  end
+```
+
+| Failure | What happens |
+|---|---|
+| Two requests for one conversation | One reserves; the other gets `ConversationConflict`. No model call for it. |
+| The work raises | The turn closes as `FAILED`. A new `turn_id` asks again. |
+| The process stops | The turn stays open (`UNRESOLVED`). The application checks the workflow and calls `abandon_turn()`. |
+| The store refuses the size or form of the dialogue | The answer is returned; the turn closes with its workflow reference and without its dialogue. |
+| The conversation expires during the work | The store raises `PermissionError`. The workflow's own claim and checkpoint are the record. |
+
+The history (`conversation_history` in the state) is not part of the request's fingerprint and is not copied into a checkpoint. So the retention and the access list of the conversation store hold for it.
 
 ### 9.4 Inference gateway
 
@@ -1493,6 +1531,7 @@ Resolution order for every key: call-time kwargs › config dict › environment
 | `min_confidence` | `MIN_CONFIDENCE` | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
 | `max_latency` | `MAX_LATENCY` | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
 | `max_tokens` | `MAX_TOKENS` | 5000 | BaseAgent.run() — token budget per call/workflow |
+| `memory_window_turns` | `MEMORY_WINDOW_TURNS` | 10 | `SlidingWindowMemory`, `run_turn()`: earlier turns a model gets (v1.27.0) |
 | `prompt_template` | `PROMPT_TEMPLATE` | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | `cache_refresh_token` | — | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 
@@ -1500,6 +1539,7 @@ Resolution order for every key: call-time kwargs › config dict › environment
 
 | Key | Environment variable | Default | Used by |
 |---|---|---|---|
+| `approval_ttl_seconds` | `APPROVAL_TTL_SECONDS` | (unset) | Paused requests: how long they can be decided (v1.27.0) |
 | `approved_agents` | `APPROVED_AGENTS` | [] | BaseAgent.run() — agent_name must be listed |
 | `approved_models` | `APPROVED_MODELS` | [] | BaseRAGPipeline — embedding / reranker model allow-list |
 | `approved_tools` | `APPROVED_TOOLS` | [] | BaseToolService — tool_name must be listed |

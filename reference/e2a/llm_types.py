@@ -23,7 +23,15 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
-__all__ = ['StopReason', 'ToolCall', 'ToolDeclaration', 'Usage', 'Message', 'ModelResult', 'parse_arguments']
+__all__ = ['StopReason', 'ToolCall', 'ToolDeclaration', 'Usage', 'Message', 'ModelResult', 'estimate_message_tokens',
+           'parse_arguments']
+
+
+def estimate_message_tokens(message: Dict[str, Any]) -> int:
+    """About how many tokens a canonical message takes: 4 characters each, tool calls included, plus 4."""
+    calls = ''.join(str(c.get('name', '')) + json.dumps(c.get('arguments', {}), ensure_ascii=False, default=str)
+                    for c in message.get('tool_calls') or [])
+    return (len(str(message.get('content', ''))) + len(calls)) // 4 + 4
 
 
 class StopReason(str, Enum):

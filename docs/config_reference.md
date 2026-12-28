@@ -78,6 +78,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields the classifier screens |
 | guardrail_fail_open | GUARDRAIL_FAIL_OPEN | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | approved_agents | APPROVED_AGENTS | [] | BaseAgent.run() — agent_name must be listed |
 | approved_models | APPROVED_MODELS | [] | BaseRAGPipeline — embedding / reranker model allow-list |
 | approved_tools | APPROVED_TOOLS | [] | BaseToolService — tool_name must be listed |
@@ -161,6 +162,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
 | max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
 | max_tokens | MAX_TOKENS | 5000 | BaseAgent.run() — token budget per call/workflow |
+| memory_window_turns | MEMORY_WINDOW_TURNS | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
 | prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 

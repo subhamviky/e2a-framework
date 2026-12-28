@@ -534,7 +534,7 @@ Six new classes, added in this revision, follow the Foundation-interface discipl
 | INTERFACE | BaseSchemaTransformer |  | Upcast/downcast contract for a versioned event or payload, applied inline at deserialization — no compute tier of its own. |
 | INTERFACE | upcast(payload, from_version, to_version, config=None, **kwargs) -> dict | schema_registry_url | Transforms an older-versioned payload into the shape the current protected-method code expects. Contains no business meaning itself — it is a structural transform, with the actual field-mapping rules owned entirely by the concrete subclass. |
 | INTERFACE | BaseMemoryManager *(composed into BaseAgent, Agentic profile only — no CQRS equivalent, since CQRS carries no conversation state)* |  | Same composition pattern as BasePromptRegistry: referenced from BaseAgent._build_messages(), not called directly by BaseWorkflow. |
-| INTERFACE | prune(message_history, max_tokens, config=None, **kwargs) -> list | pruning_strategy | Reduces conversation/context history to fit a token budget. The strategy (sliding window, summarization, importance scoring) is entirely subclass-owned; the abstract contract only guarantees the shape of the call. |
+| INTERFACE | prune(message_history, max_tokens, config=None, **kwargs) -> list | pruning_strategy | Reduces conversation/context history to fit a token budget. The strategy (sliding window, summarization, importance scoring) is entirely subclass-owned; the abstract contract only guarantees the shape of the call. Since v1.27.0 `SlidingWindowMemory` is a ready implementation: the newest `memory_window_turns` turns, each whole. |
 
 ### Why These Six and Not More
 
@@ -1413,6 +1413,8 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
     _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
+    _k('memory_window_turns', 'MEMORY_WINDOW_TURNS', 10, int, 'Agents', 'SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0)'),
+    _k('approval_ttl_seconds', 'APPROVAL_TTL_SECONDS', None, float, 'Governance', 'BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0)'),
     _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),
     _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'BaseRAGPipeline — embedding / reranker model allow-list'),
     _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', 'BaseToolService — tool_name must be listed'),
@@ -2460,10 +2462,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     # PROTECTED hooks — fully implemented; override only to specialise
     # ----------------------------------------------------------------
     def _estimate_tokens(self, message: Dict[str, Any]) -> int:
-        # v1.26.0: the name and the arguments of a tool call are input too
-        calls = ''.join(str(c.get('name', '')) + json.dumps(c.get('arguments', {}), ensure_ascii=False, default=str)
-                        for c in message.get('tool_calls') or [])
-        return (len(str(message.get('content', ''))) + len(calls)) // 4 + 4
+        return estimate_message_tokens(message)        # v1.26.0: tool calls count too
 
     @staticmethod
     def _message_groups(messages) -> List[List[int]]:
@@ -4835,6 +4834,7 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
 | max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
 | max_tokens | MAX_TOKENS | 5000 | BaseAgent.run() — token budget per call/workflow |
+| memory_window_turns | MEMORY_WINDOW_TURNS | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
 | prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 
@@ -4842,6 +4842,7 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
+| approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | approved_agents | APPROVED_AGENTS | [] | BaseAgent.run() — agent_name must be listed |
 | approved_models | APPROVED_MODELS | [] | BaseRAGPipeline — embedding / reranker model allow-list |
 | approved_tools | APPROVED_TOOLS | [] | BaseToolService — tool_name must be listed |
@@ -5006,6 +5007,11 @@ policy requires approval, bind it to the exact proposed action and revision.
 Use stable business keys and confirm effects through the authoritative system.
 If confirmation is ambiguous, reconcile before another attempt. Keep
 conversation history separate from approval, checkpoint and outcome state.
+
+For a chat around a workflow, use `run_turn()` (v1.27.0). It reserves the turn before the
+model is called and gives the workflow an idempotency key. See the
+[chat guide](adaptive-compatibility.md#a-chat-turn-around-a-workflow) and the offline
+[billing chat](../reference/billing_chat.py).
 
 See the [release and migration guidance](adaptive-compatibility.md),
 [capability contracts](capability-declarations.md) and

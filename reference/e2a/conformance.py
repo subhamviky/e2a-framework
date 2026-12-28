@@ -10,6 +10,7 @@ subclass implements them) and private methods (the framework owns them).
                  (an error since v1.3; --lenient reports it without failing, while migrating).
     R3  info     An extra public method on a subclass: allowed if it is a capability
                  (its own caller or trigger, its own guarantees, not a shortcut to a hook).
+    R4  info     A step with material=True while no checked file names ApprovalStage (v1.27.0).
     D1  error    A subclass defines a public method that became a protected hook in v1.2
                  and was removed in v1.3 (get_endpoint -> _get_endpoint).
 
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set
 
-SEVERITY = {'R1': 'error', 'R2': 'error', 'R3': 'info', 'D1': 'error'}
+SEVERITY = {'R1': 'error', 'R2': 'error', 'R3': 'info', 'R4': 'info', 'D1': 'error'}
 _FRAMEWORK_MODULES = ('e2a', 'e2a_base')
 _DEPRECATED_HOOKS = {'get_endpoint': '_get_endpoint'}      # public in v1.1, protected in v1.2, removed in v1.3
 
@@ -178,7 +179,21 @@ def check_sources(sources: Dict[str, str]) -> List[Finding]:
                                             'extra public method: keep it only if it is a capability '
                                             '(own caller or trigger, own guarantees, not a shortcut to a hook)'))
         findings.extend(_outside_hook_calls(path, tree, all_hooks))
+    findings.extend(_unapproved_steps(trees))
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))
+
+
+def _unapproved_steps(trees: Dict[str, ast.AST]) -> List[Finding]:
+    """R4 (v1.27.0): Step(..., material=True) or Route(..., material=True) while no checked file names ApprovalStage."""
+    names = {_base_name(n) for tree in trees.values() for n in ast.walk(tree) if isinstance(n, (ast.Name, ast.Attribute))}
+    if 'ApprovalStage' in names:
+        return []
+    return [Finding('R4', SEVERITY['R4'], path, node.lineno, _base_name(node.func),
+                    'material step, and no ApprovalStage in the checked files: is it meant to post without a person?')
+            for path, tree in trees.items() for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _base_name(node.func) in ('Step', 'Route')
+            and any(k.arg == 'material' and isinstance(k.value, ast.Constant) and k.value.value is True
+                    for k in node.keywords)]
 
 
 def _outside_hook_calls(path: str, tree: ast.AST, hooks: frozenset) -> List[Finding]:
@@ -206,7 +221,7 @@ def _outside_hook_calls(path: str, tree: ast.AST, hooks: frozenset) -> List[Find
 
 def failed(findings: Iterable[Finding], strict: bool = True) -> bool:
     """R1 always fails; R2 and D1 fail unless strict=False (v1.3: strict is the default);
-    R3 never fails."""
+    R3 and R4 never fail."""
     return any(f.rule == 'R1' or (strict and f.rule in ('R2', 'D1')) for f in findings)
 
 
@@ -214,20 +229,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     """The command line of `python -m e2a.conformance`. Returns 1 when a rule is broken, else 0."""
     import argparse
     parser = argparse.ArgumentParser(prog='python -m e2a.conformance',
-                                     description='Check the E2A Governed Entry Point rules (R1-R3).')
+                                     description='Check the E2A Governed Entry Point rules (R1-R4).')
     parser.add_argument('paths', nargs='+', help='files or folders to check')
     parser.add_argument('--strict', action='store_true', help='kept for v1.2 callers: strict is the default since v1.3')
     parser.add_argument('--lenient', action='store_true', help='report R2 and D1 without failing (while migrating)')
-    parser.add_argument('--quiet', action='store_true', help='do not print R3 (info) findings')
+    parser.add_argument('--quiet', action='store_true', help='do not print R3 and R4 (info) findings')
     args = parser.parse_args(argv)
     findings = check_paths(args.paths)
     for f in findings:
-        if not (args.quiet and f.rule == 'R3'):
+        if not (args.quiet and f.rule in ('R3', 'R4')):
             print(f)
-    counts = {r: sum(f.rule == r for f in findings) for r in ('R1', 'R2', 'D1', 'R3')}
+    counts = {r: sum(f.rule == r for f in findings) for r in ('R1', 'R2', 'D1', 'R3', 'R4')}
     bad = failed(findings, strict=not args.lenient)
     print(f"e2a.conformance: {counts['R1']} R1 error(s), {counts['R2']} R2 error(s), "
-          f"{counts['D1']} D1 removed-API error(s), {counts['R3']} R3 note(s): {'FAILED' if bad else 'OK'}")
+          f"{counts['D1']} D1 removed-API error(s), {counts['R3']} R3 note(s), {counts['R4']} R4 note(s): {'FAILED' if bad else 'OK'}")
     return 1 if bad else 0
 
 
