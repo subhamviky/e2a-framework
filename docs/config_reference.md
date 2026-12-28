@@ -180,6 +180,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | faithfulness_threshold | FAITHFULNESS_THRESHOLD | 0.85 | BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate |
 | rag_top_k | RAG_TOP_K | 5 | BaseRAGPipeline.retrieve() — result count |
+| rag_candidates | RAG_CANDIDATES | 20 | v1.25.0: BaseRAGPipeline.retrieve() — passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used |
 | embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | BaseRAGPipeline.__embed() |
 | hybrid_alpha | HYBRID_ALPHA | 0.5 | BaseRAGPipeline._search_index() — vector vs keyword weight |
 | similarity_metric | SIMILARITY_METRIC | 'COSINE' | BaseRAGPipeline._search_index() io_config |
@@ -197,6 +198,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | auth_token | TOOL_AUTH_TOKEN | (unset) | BaseToolService.__http_post() |
 | mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService.get_endpoint() |
 | mcp_protocol_version | MCP_PROTOCOL_VERSION | '2025-06-18' | BaseMCPServer.serve() |
+| mcp_client_protocol_version | MCP_CLIENT_PROTOCOL_VERSION | (unset) | v1.25.0: provider MCP gateway tools — the revision the client speaks; unset: what client and server agree on |
 | mcp_server_name | MCP_SERVER_NAME | 'e2a-mcp-server' | BaseMCPServer — logging identity |
 | tool_filter | MCP_TOOL_FILTER | (unset) | BaseMCPServer — exposed-tool allow-list |
 | mcp_server_registry | MCP_SERVER_REGISTRY_PATH | {} | _resolve_tool_call() — checked first |

@@ -7,9 +7,12 @@ import time
 
 import pytest
 
-from e2a import (BaseAgent, BaseLLMAgentService, BaseObservability, BaseToolService, CircuitOpenError,
-                 DeadlineExceeded, DehydrationInterrupt, ModelRefusal, ModelResult, Usage)
+from e2a import (BaseAgent, BaseEmbeddingModel, BaseIndexingPipeline, BaseLLMAgentService, BaseObservability,
+                 BaseRAGPipeline, BaseReranker, BaseToolService, BaseVectorIndex, CircuitOpenError, DeadlineExceeded,
+                 DehydrationInterrupt, FilterNotSupported, ModelRefusal, ModelResult, RAGPipeline, SearchFilter, Usage)
 from e2a.conformance import check_sources
+from e2a.port_contract import check_vector_index
+from e2a_inmemory_adapters import InMemoryVectorIndex
 
 ASK = [{'role': 'user', 'content': 'What is due?'}]
 QUIET = {'enable_semantic_cache': False, 'retry_base_backoff': 0.0, 'model_id': 'm1'}
@@ -370,3 +373,256 @@ def test_emp_050_the_span_of_a_stream_belongs_to_the_adapter_not_to_the_reader()
     with pytest.raises(ValueError):
         stream(service)
     assert engine.spans[-1].errors == [('ValueError', 'bad')]
+
+
+# ------------------------------------------------------------------ retrieval
+class Model(BaseEmbeddingModel):
+    dimensions = 2
+
+    def __init__(self, model_id='emb-1'): self.model_id = model_id
+    def embed_query(self, text): return [1.0, 0.0]
+    def embed_documents(self, texts): return [[1.0, i / 10] for i, _ in enumerate(texts)]
+
+
+class Indexing(BaseIndexingPipeline):
+    def __init__(self, index, model=None): self.vector_index, self.embedding_model = index, model or Model()
+
+    def _chunk_documents(self, document, config=None, **kwargs):
+        fields = {k: v for k, v in document.items() if k not in ('id', 'op', 'text', 'change_number')}
+        return [{'text': text, 'metadata': {'chunk_id': f"{document['id']}#{i}", 'doc_id': document['id'], **fields}}
+                for i, text in enumerate(document['text'].split('|'))]
+
+    def _handle_error(self, error, document, config=None, **kwargs):
+        kwargs['message_log'].append({'error': str(error)})
+
+
+class Retrieval(BaseRAGPipeline):
+    def __init__(self, index, model=None, reranker=None):
+        self.vector_index, self.embedding_model, self.reranker = index, model or Model(), reranker
+
+    def _evaluate_answer(self, answer, config=None, **kwargs): return 1.0
+
+
+class OldIndex(BaseVectorIndex):
+    """An index written before v1.25.0."""
+
+    def __init__(self): self.chunks, self.asked = {}, []
+    def upsert(self, namespace, chunks, vectors): self.chunks.update({c['metadata']['chunk_id']: c for c in chunks})
+
+    def delete(self, namespace, doc_id):
+        self.chunks = {k: c for k, c in self.chunks.items() if c['metadata']['doc_id'] != doc_id}
+
+    def search(self, namespace, query_text, query_vector, top_k):
+        self.asked.append(top_k)
+        return [dict(c) for c in list(self.chunks.values())[:top_k]]
+
+
+def ids(hits):
+    return [h['metadata']['doc_id'] for h in hits]
+
+
+DOCS = [{'id': f'd{i}', 'text': 'terms', 'department': 'sales'} for i in range(6)] + [
+    {'id': 'h1', 'text': 'terms', 'department': 'hr', 'region': 'eu'},
+    {'id': 'h2', 'text': 'terms', 'department': 'hr', 'region': 'us'}]
+
+
+def test_the_reference_index_passes_the_whole_contract():
+    passed = ' '.join(check_vector_index(InMemoryVectorIndex))
+    assert 'beyond top_k' in passed and 'concurrent changes' in passed and 'first description stays' in passed
+
+
+def test_an_index_that_filters_after_the_search_fails_the_contract():
+    class After(InMemoryVectorIndex):
+        def search(self, namespace, query_text, query_vector, top_k, filter=None):
+            hits = super().search(namespace, query_text, query_vector, top_k)
+            return [h for h in hits if filter is None or filter.matches(h)]
+    with pytest.raises(AssertionError, match='part of the search'):
+        check_vector_index(After)
+
+
+# ---- the filter (E2A-065)
+@pytest.mark.parametrize('wanted, found', [
+    ({'department': 'hr'}, ['h1', 'h2']), ({'department': 'legal'}, []), ({'department': 'hr', 'region': 'eu'}, ['h1']),
+    ({'region': ['eu', 'us']}, ['h1', 'h2']), (SearchFilter(one_of={'region': {'us'}}), ['h2'])])
+def test_e2a_065_a_filter_limits_the_search_itself(wanted, found):
+    index = InMemoryVectorIndex()
+    Indexing(index).ingest(DOCS, tenant_id='t1')
+    Indexing(index).ingest([{'id': 'x', 'text': 'terms', 'department': 'hr', 'region': 'eu'}], tenant_id='t2')
+    assert ids(Retrieval(index).retrieve('terms', tenant_id='t1', filter=wanted, top_k=2)) == found
+
+
+def test_e2a_065_an_index_without_filter_support_refuses_and_searches_nothing():
+    index = OldIndex()
+    with pytest.raises(FilterNotSupported, match='OldIndex'):
+        Retrieval(index).retrieve('terms', tenant_id='t1', filter={'department': 'hr'})
+    assert index.asked == [] and Retrieval(index).retrieve('terms', tenant_id='t1') == []
+
+
+class OwnSearch(Retrieval):
+    supports_filter = True
+
+    def _search_index(self, query_text, query_vector, config=None, tenant_id=None, **kwargs):
+        return [{'filter': kwargs.get('filter')}]
+
+
+def test_e2a_065_a_pipeline_that_searches_itself_has_to_declare_the_filter():
+    class Silent(Retrieval):
+        def _search_index(self, query_text, query_vector, config=None, tenant_id=None, **kwargs): return ['all']
+
+    class Replaced(OwnSearch):                                # the promise of the parent is not its own
+        def _search_index(self, query_text, query_vector, config=None, tenant_id=None, **kwargs): return ['all']
+
+    for pipeline in (Silent, Replaced):
+        with pytest.raises(FilterNotSupported, match=pipeline.__name__):
+            pipeline(InMemoryVectorIndex()).retrieve('terms', tenant_id='t1', filter={'a': 1})
+        assert pipeline(InMemoryVectorIndex()).retrieve('terms', tenant_id='t1') == ['all']
+    hit, = OwnSearch(None).retrieve('terms', tenant_id='t1', filter={'a': 1})
+    assert hit['filter'] == SearchFilter(equals={'a': 1})
+
+
+@pytest.mark.parametrize('wanted', [{}, {'department': None}, {'department': []}, {'a b': 1}, {"x' or 1": 1}, {'a': {'b': 1}},
+                                    'department', {'a': float('nan')}])
+def test_e2a_065_an_unclear_filter_is_refused(wanted):
+    with pytest.raises(ValueError, match='filter'):
+        Retrieval(InMemoryVectorIndex()).retrieve('terms', tenant_id='t1', filter=wanted)
+
+
+def test_e2a_065_values_match_only_their_own_type():
+    level = lambda value: SearchFilter(equals={'level': value}).matches
+    assert level(1)({'level': 1.0}) and level('1')({'metadata': {'level': '1'}}) and level(True)({'level': True})
+    assert not (level(1)({'level': '1'}) or level(1)({'level': True}) or level('1')({'level': ['1']}) or level('1')({}))
+
+
+def test_e2a_065_an_unknown_argument_is_an_error():
+    class Language(Retrieval):
+        retrieve_options = frozenset({'dialect'})
+
+        def _search_index(self, query_text, query_vector, config=None, tenant_id=None, language=None, **kwargs):
+            return [language, kwargs.get('dialect')]
+    for name in ('filters', 'department', 'topk'):
+        with pytest.raises(TypeError, match=name):
+            Retrieval(OldIndex()).retrieve('terms', tenant_id='t1', **{name: 'x'})
+    Retrieval(OldIndex()).retrieve('terms', tenant_id='t1', top_k=2, rerank_top_n=1, hybrid_alpha=0.2)
+    assert Language(None).retrieve('terms', tenant_id='t1', language='de', dialect='ch') == ['de', 'ch']
+
+
+# ---- late events (E2A-064)
+def feed(index, *events, tenant='t1'):
+    log = []
+    return [Indexing(index).ingest([{'id': 'C-88', **event}], tenant_id=tenant, message_log=log) for event in events], log
+
+
+def test_e2a_064_a_late_event_does_not_replace_a_newer_version():
+    index = InMemoryVectorIndex()
+    (new, late), log = feed(index, {'text': 'terms v2', 'change_number': 2}, {'text': 'terms v1', 'change_number': 1})
+    assert [h['text'] for h in Retrieval(index).retrieve('terms', tenant_id='t1')] == ['terms v2']
+    assert (new['indexed'], new['ignored_keys']) == (1, [])
+    assert (late['indexed'], late['ignored_keys'], late['failed_keys']) == (0, ['C-88'], [])
+    assert log[-1]['event'] == 'indexing_stale_events_ignored' and log[-1]['doc_ids'] == ['C-88']
+
+
+def test_e2a_064_a_late_upsert_does_not_bring_a_deleted_document_back():
+    index = InMemoryVectorIndex()
+    (_, deleted, late), _ = feed(index, {'text': 'v1', 'change_number': 1}, {'op': 'delete', 'change_number': 3},
+                                 {'text': 'v2', 'change_number': 2})
+    assert deleted['deleted'] == 1 and late['ignored_keys'] == ['C-88']
+    assert Retrieval(index).retrieve('terms', tenant_id='t1') == []
+    feed(index, {'text': 'v2', 'change_number': 2}, tenant='t2')           # another tenant has its own numbers
+    assert len(Retrieval(index).retrieve('terms', tenant_id='t2')) == 1
+
+
+def test_e2a_064_a_new_version_leaves_no_old_passage():
+    index = InMemoryVectorIndex()
+    feed(index, {'text': 'one|two|three', 'change_number': 1}, {'text': 'four', 'change_number': 2})
+    assert [h['text'] for h in Retrieval(index).retrieve('terms', tenant_id='t1')] == ['four']
+
+
+@pytest.mark.parametrize('number', ['2', 2.0, True, -1])
+def test_e2a_064_a_number_that_cannot_be_compared_fails_the_document(number):
+    index = InMemoryVectorIndex()
+    (result,), _ = feed(index, {'text': 'v', 'change_number': number})
+    assert result['failed_keys'] == ['C-88'] and index.is_empty()
+
+
+def test_e2a_064_a_number_that_nobody_would_compare_fails_the_document():
+    class Own(Indexing):
+        def _write_index(self, chunks, vectors, config=None, tenant_id=None, **kwargs): raise AssertionError('not used')
+    index = OldIndex()
+    (result, old), log = feed(index, {'text': 'v', 'change_number': 1}, {'text': 'v'})
+    assert result['failed_keys'] == ['C-88'] and 'supports_change_numbers' in log[0]['error']
+    assert old['indexed'] == 1 and list(index.chunks) == ['C-88#0']         # without a number: as before
+    own = Own(InMemoryVectorIndex()).ingest([{'id': 'd', 'text': 'v', 'change_number': 1}], tenant_id='t1')
+    assert own['failed_keys'] == ['d']
+
+
+# ---- which model filled the index (core half of EMP-039)
+def both(index, model='emb-1'):
+    return RAGPipeline(Indexing(index, Model(model)), Retrieval(index, Model(model)))
+
+
+def test_emp_039_another_model_on_a_filled_index_is_refused(caplog):
+    index = InMemoryVectorIndex()
+    assert both(index).retrieve('terms', tenant_id='t1') == []               # an empty index says nothing yet
+    both(index).ingest(DOCS, tenant_id='t1')
+    assert index.read_description() == {'embedding_model': 'emb-1', 'dimensions': 2}
+    both(index).retrieve('terms', tenant_id='t1')
+    for start in (lambda: both(index, 'emb-2'), lambda: Retrieval(index, Model('emb-2')).retrieve('x', tenant_id='t1'),
+                  lambda: Indexing(index, Model('emb-2')).ingest(DOCS, tenant_id='t1')):
+        with pytest.raises(ValueError, match="embedding_model 'emb-1', not 'emb-2'"):
+            start()
+    assert caplog.records == []
+
+
+def test_emp_039_a_filled_index_without_a_description_gives_one_warning(caplog):
+    index = InMemoryVectorIndex()
+    index.upsert('rag_t1', [{'id': 'a', 'text': 'terms'}], [[1.0, 0.0]])
+    pipeline = Retrieval(index)
+    with caplog.at_level(logging.WARNING):
+        assert len(pipeline.retrieve('terms', tenant_id='t1')) == 1 == len(pipeline.retrieve('terms', tenant_id='t1'))
+    assert len(caplog.records) == 1 and 'embedding model' in caplog.text and index.read_description() is None
+
+
+def test_emp_039_a_description_for_each_namespace():
+    class PerTenant(InMemoryVectorIndex):
+        description_scope = 'namespace'
+
+        def __init__(self):
+            super().__init__()
+            self.kept = {'rag_t1': {'embedding_model': 'emb-1'}, 'rag_t2': {'embedding_model': 'emb-2'}}
+
+        def read_description(self, namespace=None): return self.kept.get(namespace)
+    pipeline = both(PerTenant())
+    assert pipeline.retrieve('terms', tenant_id='t1') == []
+    with pytest.raises(ValueError, match='rag_t2'):
+        pipeline.retrieve('terms', tenant_id='t2')
+
+
+# ---- candidates for the reranker (core half of EMP-043) and the fields of a citation
+class Backwards(BaseReranker):
+    def rerank(self, query, hits, top_n, config=None):
+        self.got = len(hits)
+        return list(reversed(hits))[:top_n]
+
+
+@pytest.mark.parametrize('config, kwargs, searched, returned', [
+    ({}, {}, 20, 5), ({'rag_candidates': 8}, {}, 8, 5), ({}, {'rerank_top_n': 3}, 20, 3), ({}, {'top_k': 2}, 20, 2),
+    ({'rag_candidates': 8}, {'top_k': 30}, 30, 30)])
+def test_emp_043_a_reranker_chooses_from_more_candidates(config, kwargs, searched, returned):
+    index, reranker = OldIndex(), Backwards()
+    index.chunks = {i: {'text': str(i)} for i in range(40)}
+    hits = Retrieval(index, reranker=reranker).retrieve('terms', config, tenant_id='t1', **kwargs)
+    assert (index.asked, reranker.got, len(hits)) == ([searched], searched, returned)
+    assert hits[0]['text'] == str(searched - 1)
+
+
+def test_emp_043_without_a_reranker_nothing_changes():
+    index = OldIndex()
+    Retrieval(index).retrieve('terms', {'rag_candidates': 50}, tenant_id='t1')
+    assert index.asked == [5]
+
+
+def test_a_hit_carries_the_fields_of_a_citation():
+    index = InMemoryVectorIndex()
+    Indexing(index).ingest([{'id': 'd', 'text': 'terms', 'source': 's3://b/a.pdf', 'page': 4}], tenant_id='t1')
+    hit, = Retrieval(index).retrieve('terms', tenant_id='t1')
+    assert (hit['source'], hit['page'], 'version' in hit) == ('s3://b/a.pdf', 4, False)

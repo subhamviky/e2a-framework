@@ -11,7 +11,7 @@ from .validation import ValidationResult, BaseValidationService, OrderOpsValidat
 from .llm import DLP_MARKER, REASONING_EFFORTS, BaseLLMAgentService, StructuredOutputInvalid, StructuredOutputUnsupported
 from .agents import BaseAgent, LLMOnlyAgent, PreparedResponse
 from .workflows import BaseWorkflow, ResumeRefused, Route, Step, Steps
-from .rag import BaseRAGPipeline, BaseIndexingPipeline, BaseEmbeddingModel, BaseVectorIndex, BaseReranker, RAGPipeline, check_dimensions
+from .rag import BaseRAGPipeline, BaseIndexingPipeline, BaseEmbeddingModel, BaseVectorIndex, BaseReranker, FilterNotSupported, RAGPipeline, SearchFilter, check_description, check_dimensions, chunk_field, standard_hit
 from .tools import BaseToolService, RestToolService, MCPToolService, BaseMCPServer
 from .ports import BaseCredentialProvider, TokenCredentialProvider, BasePromptRegistry, BaseTransactionalStore, BaseCacheStore, BaseIdempotencyStore, BaseCheckpointStore, BaseDistributedLock, BaseWebhookDispatcher, BaseSchemaTransformer, BaseMemoryManager, BaseOutboxSweeper, BaseReconciliationService
 from .pipeline import BasePipeline

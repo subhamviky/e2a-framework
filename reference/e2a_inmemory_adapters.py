@@ -6,12 +6,13 @@ single-process and NOT for production: a real adapter binds the same
 contracts to a managed store whose conditional-write / lease primitive
 provides the atomicity (see docs/CLOUD_LANDING_ZONE.md §8.1.6).
 """
+import math
 import threading
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from e2a import BaseCheckpointStore
+from e2a import BaseCheckpointStore, BaseVectorIndex, SearchFilter, chunk_field, standard_hit
 from e2a_base import (BaseCacheStore, BaseDistributedLock, BaseIdempotencyStore,
                       BaseTransactionalStore, ClaimResult, ClaimStatus, CommitResult,
                       LeaseHandle, PhysicalOutcome)
@@ -217,3 +218,89 @@ class InMemoryCheckpointStore(BaseCheckpointStore):
                 return False
             cp.update(status=status, decided_by=decided_by, decided_at=time.time())
             return True
+
+
+class InMemoryVectorIndex(BaseVectorIndex):
+    """The reference for the vector index port, with every optional ability (v1.25.0).
+
+    Change numbers (E2A-064): per namespace and document it keeps the number of the last change and
+    whether that was a deletion. One lock makes comparing and writing one step; a managed store needs a
+    transaction, or a write on condition of the stored number, in its place. The marker of a deletion
+    stays for good here; a store may drop it when no older event can still arrive.
+    Filter (E2A-065): the passages are selected before they are ranked and cut to top_k.
+    Description (EMP-039): one entry for the whole index; the first writer wins.
+    The score is the cosine similarity, or the share of the query's words without a vector."""
+
+    supports_filter = True
+    supports_change_numbers = True
+    description_scope = 'index'
+    keyword_search = True
+
+    def __init__(self, dimensions: Optional[int] = None) -> None:
+        self.dimensions = dimensions
+        self._lock = threading.Lock()
+        self._spaces: Dict[str, Dict[Any, tuple]] = {}      # namespace -> chunk id -> (doc id, chunk, vector)
+        self._changes: Dict[tuple, tuple] = {}              # (namespace, doc id) -> (last number, deleted)
+        self._description: Optional[Dict[str, Any]] = None
+
+    @staticmethod
+    def _chunk_id(chunk: Dict[str, Any]) -> Any:
+        for name in ('chunk_id', 'id'):
+            if chunk_field(chunk, name) is not None:
+                return chunk_field(chunk, name)
+        raise ValueError('a chunk needs a chunk_id (or id)')
+
+    def _rows(self, chunks: List[Dict[str, Any]], vectors: List[List[float]], doc_id: Any = None) -> Dict[Any, tuple]:
+        return {self._chunk_id(c): (chunk_field(c, 'doc_id') if doc_id is None else doc_id, dict(c), list(v))
+                for c, v in zip(chunks, vectors, strict=True)}
+
+    def _remove(self, namespace: str, doc_id: Any) -> None:
+        space = self._spaces.get(namespace, {})
+        self._spaces[namespace] = {k: row for k, row in space.items() if row[0] != doc_id}
+
+    def upsert(self, namespace: str, chunks: List[Dict[str, Any]], vectors: List[List[float]]) -> None:
+        rows = self._rows(chunks, vectors)
+        with self._lock:
+            self._spaces.setdefault(namespace, {}).update(rows)
+
+    def delete(self, namespace: str, doc_id: str) -> None:
+        with self._lock:
+            self._remove(namespace, doc_id)
+
+    def apply_change(self, namespace: str, doc_id: str, change_number: int, chunks: Optional[List[Dict[str, Any]]],
+                     vectors: Optional[List[List[float]]]) -> bool:
+        rows = self._rows(chunks or [], vectors or [], doc_id)
+        with self._lock:
+            last, deleted = self._changes.get((namespace, doc_id), (-1, False))
+            if change_number < last or (change_number == last and deleted and chunks is not None):
+                return False
+            self._remove(namespace, doc_id)
+            self._spaces[namespace].update(rows)
+            self._changes[(namespace, doc_id)] = (change_number, chunks is None)
+            return True
+
+    def search(self, namespace: str, query_text: str, query_vector: Optional[List[float]], top_k: int,
+               filter: Optional[SearchFilter] = None) -> List[dict]:
+        with self._lock:
+            rows = [(chunk, vector) for _, chunk, vector in self._spaces.get(namespace, {}).values()
+                    if filter is None or filter.matches(chunk)]
+        words = set(query_text.lower().split())
+
+        def score(chunk, vector):
+            if query_vector is None:
+                return len(words & set(str(chunk.get('text', '')).lower().split())) / len(words) if words else 0.0
+            norm = math.hypot(*query_vector) * math.hypot(*vector)
+            return sum(a * b for a, b in zip(query_vector, vector)) / norm if norm else 0.0
+
+        hits = [standard_hit(dict(chunk, score=score(chunk, vector))) for chunk, vector in rows]
+        return sorted(hits, key=lambda h: -h['score'])[:top_k]
+
+    def read_description(self, namespace: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return dict(self._description) if self._description else None
+
+    def write_description(self, description: Dict[str, Any], namespace: Optional[str] = None) -> None:
+        with self._lock:
+            self._description = self._description or dict(description)
+
+    def is_empty(self, namespace: Optional[str] = None) -> bool:
+        return not any(self._spaces.values())
