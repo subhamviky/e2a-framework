@@ -21,6 +21,7 @@ public final class EffectLog {
     private PhysicalOutcome verdict;
     private boolean failed;
     private boolean actSkipped;
+    private boolean agentRan;
 
     /** Starts a step. {@code refusal} is the reason why the step may not change data, or null when it may. */
     public synchronized void beginStep(String refusal) {
@@ -78,6 +79,15 @@ public final class EffectLog {
     /** True when the deadline had passed before the step could act. */
     public synchronized boolean wasActSkipped() {
         return actSkipped;
+    }
+
+    /** An agent of this request has run, so {@code response} and {@code errors} in the state may be its own. */
+    public synchronized void agentRan() {
+        agentRan = true;
+    }
+
+    public synchronized boolean hasAgentRun() {
+        return agentRan;
     }
 
     /** The outcome of the step: null without a material call, UNKNOWN when its calls disagree. */

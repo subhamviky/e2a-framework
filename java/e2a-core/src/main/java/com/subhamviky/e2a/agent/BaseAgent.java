@@ -5,6 +5,7 @@ import com.subhamviky.e2a.core.ApprovalRequired;
 import com.subhamviky.e2a.core.GovernanceRefusal;
 import com.subhamviky.e2a.core.PhysicalOutcome;
 import com.subhamviky.e2a.core.RequestContext;
+import com.subhamviky.e2a.governance.FirewallStage;
 import com.subhamviky.e2a.governance.Phase;
 import com.subhamviky.e2a.llm.LlmResponse;
 import com.subhamviky.e2a.tool.EffectLog;
@@ -52,13 +53,15 @@ public abstract class BaseAgent {
         state.put("correlation_id", ctx.correlationId());
         Set<String> allowed = config.governance().allowedTools(name());
         try {
-            config.governance().enforce(Phase.SCREEN, state, ctx);
+            config.governance().enforce(Phase.SCREEN, state,
+                    ctx.withSettings(Map.of(FirewallStage.AFTER_ANOTHER_AGENT, effects.hasAgentRun())));
             prepare(state, ctx, new ReadAccess(ctx, config.tools(), allowed));
             config.governance().enforce(Phase.DECIDE, state, ctx);
             applyPolicy(state, ctx);
             boolean accepted = true;
             List<Map<String, String>> messages = buildMessages(state, ctx);
             if (messages != null) {
+                requireModelHooks();
                 if (config.llm() == null) {
                     throw new IllegalStateException(name() + " has a model step but the config has no LlmService");
                 }
@@ -95,6 +98,7 @@ public abstract class BaseAgent {
                 log.warn("agent {}: handleError failed: {}", name(), hookFailure.toString());
             }
         } finally {
+            effects.agentRan();
             if (effects.outcome() != null) {
                 state.put("outcome", effects.outcome().name());
             }
@@ -162,9 +166,27 @@ public abstract class BaseAgent {
 
     /** True when this agent has an effect of its own to lose when the deadline has passed. */
     private boolean acts() {
+        return implementsHook("act", 3);
+    }
+
+    /** Before the model is called, not after it was paid for (E2A-087). A low score needs the fallback. */
+    private void requireModelHooks() {
+        List<String> missing = new ArrayList<>();
+        if (!implementsHook("evaluateOutput", 3)) {
+            missing.add("evaluateOutput");
+        }
+        if (!implementsHook("fallback", 2)) {
+            missing.add("fallback");
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException(name() + " has a model step: implement " + String.join(" and ", missing));
+        }
+    }
+
+    private boolean implementsHook(String hook, int parameters) {
         for (Class<?> c = getClass(); c != BaseAgent.class; c = c.getSuperclass()) {
             for (var method : c.getDeclaredMethods()) {
-                if (method.getName().equals("act") && method.getParameterCount() == 3) {
+                if (method.getName().equals(hook) && method.getParameterCount() == parameters) {
                     return true;
                 }
             }
