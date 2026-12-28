@@ -60,7 +60,7 @@ Each row names the class or method that does the work and a test that exercises 
 | A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN` parks the key; `BaseReconciliationService.reconcile` asks the system of record; never a blind retry | [smoke](reference/smoke_test_concurrency.py) |
 | A13 | A spoofed tenant or caller | `ClaimMapIdentityResolver` takes the tenant from verified claims, not the body; `require_roles` per action | [test_v170](tests/test_v170.py), [test_v180](tests/test_v180.py) |
 | A14 | Secrets in code or configuration | The literal-secret rule; `BaseCredentialProvider`; the release gate's `scan_secrets` | [test_v170](tests/test_v170.py), [test_release_gate](tests/test_release_gate.py) |
-| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference`; every model result carries its cost | [test_v161](tests/test_v161.py) |
+| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference / span`; every model result carries its cost | [test_v161](tests/test_v161.py), [test_v1250](tests/test_v1250.py) |
 | A16 | Code that bypasses the governed path | One public entry point per class (`run`, `execute`); the `e2a.conformance` kit | [test_conformance](tests/test_conformance.py) |
 | A17 | Vendor lock-in | Ports and profiles (`e2a.bindings`); every adapter passes the same contract; no vendor import in the core | [test_neutrality](tests/test_neutrality.py) |
 
@@ -95,19 +95,19 @@ These are tested contracts in a reference implementation with synthetic data, no
 
 ## Install
 
-**Install the current tag, `v1.24.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
+**Install the current tag, `v1.25.0`.** The [compatibility table](#compatibility) below lists what each tag added, and every older tag stays installable if a project needs to stay on it.
 
 
-    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0"
+    pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0"
 
-Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.24.0" }`.
+Poetry: `e2a-framework = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.25.0" }`.
 The framework is the `e2a` package (`from e2a import BaseAgent, BaseWorkflow, Steps, Step`); the release
 gate is `from e2a.release import ProjectReleaseGate`; the `e2a_base` module re-exports the same names. Since v1.3 hooks use the v1.2 signature (`state, ctx, …`).
 
 **Production adapters (e2a-adapters, since v1.4.0):** DynamoDB (v1.4.0), Firestore and Cosmos DB (v1.5.0)
 implementations of the idempotency, transactional, lease and checkpoint ports; since v1.7.0 also the brokers
 (SQS/SNS, Pub/Sub, Service Bus), the secret stores and the cloud profiles `aws`, `gcp`, `azure`, in [`adapters/`](adapters/README.md),
-a separate distribution. Install it from the same Git tag. Its Python package version at `v1.24.0` is `1.16.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0#subdirectory=adapters"`;
+a separate distribution. Install it from the same Git tag. Its Python package version at `v1.25.0` is still `1.16.0` (`pip install "e2a-adapters[aws,gcp,azure] @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0#subdirectory=adapters"`;
 pick the extras you need).
 Every adapter passes the port contract kit, `e2a.port_contract`.
 
@@ -119,7 +119,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version is `1.24.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.25.0` is still `1.24.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -181,7 +181,8 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.24.0` (current; injected text is found in every field; amounts, `NaN` scores and tenant names with `#` are told apart) | Follows in A2C's changelog | No DSA change |
+| `v1.25.0` (current; a search filter for rights inside one tenant, late index events, streams with a retry and a result, spans, critical evaluation cases) | `v1.20.0` pins it | No DSA change |
+| `v1.24.0` (injected text is found in every field; amounts, `NaN` scores and tenant names with `#` are told apart) | Follows in A2C's changelog | No DSA change |
 | `v1.23.0` (what was not checked, not deleted or not read is reported; one approval task per request) | The AI-DLC build needs a `static_pipeline` | No DSA change |
 | `v1.22.0` (approvals, credentials, claims and clean-ups that could go wrong without a word) | Follows in A2C's changelog | No DSA change |
 | `v1.21.0` (the Java library: one posting per request, typed approvals, `RECOVERY_REQUIRED`; no change in Python) | As `v1.20.0` | No DSA change |
