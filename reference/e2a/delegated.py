@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .config import resolve_config
 from .llm import BaseLLMAgentService
+from .llm_types import ModelResult
 from .tools import BaseToolService
 
 __all__ = ['DelegatedRuntime', 'DelegatedTurnLimit', 'MaterialToolRefused']
@@ -123,3 +124,4 @@ class DelegatedRuntime(BaseLLMAgentService):
     async def _dispatch_upstream_stream(self, messages, model_id, temperature, max_tokens, config, **kwargs):
         out = await self._run_session(messages, config, kwargs.get('tenant_id'), {'turns': 0}, kwargs)
         yield _as_dict(out).get('text', '') if not hasattr(out, 'text') else out.text
+        yield out if isinstance(out, ModelResult) else _as_dict(out)        # v1.25.0: the closing result

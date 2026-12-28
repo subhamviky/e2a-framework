@@ -177,3 +177,4 @@ class SimulatedLLMService(BaseLLMAgentService):
                                                     None, None, None, config, **kwargs)
         for word in re.findall(r'\S+\s*', str(result.get('text', ''))):
             yield word
+        yield result                             # v1.25.0: the closing result: tool calls, usage, metadata

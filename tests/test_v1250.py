@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from e2a import (BaseAgent, BaseLLMAgentService, BaseObservability, BaseToolService, DehydrationInterrupt,
-                 ModelResult, Usage)
+from e2a import (BaseAgent, BaseLLMAgentService, BaseObservability, BaseToolService, CircuitOpenError,
+                 DeadlineExceeded, DehydrationInterrupt, ModelRefusal, ModelResult, Usage)
 from e2a.conformance import check_sources
 
 ASK = [{'role': 'user', 'content': 'What is due?'}]
@@ -211,3 +211,162 @@ def test_an_adapter_may_implement_an_optional_port_method():
     source = ('from e2a import BaseObservability\nclass Otel(BaseObservability):\n'
               '    def span(self, kind, name, attributes=None): ...\n    def record_telemetry(self): ...\n')
     assert [(f.rule, f.where) for f in check_sources({'x.py': source})] == [('R1', 'Otel.record_telemetry')]
+
+
+# ------------------------------------------------------------------ streams (E2A-063)
+CUT = ConnectionError('connection reset')
+CLOSING = {'text': '', 'stop_reason': 'tool_use', 'tool_calls': [{'id': 'c1', 'name': 'find', 'arguments': {'q': 1}}],
+           'usage': {'input_tokens': 100, 'output_tokens': 20, 'cache_read_tokens': 0, 'cache_write_tokens': 0}}
+
+
+def stream(service, config=None, seen=None, **kwargs):
+    seen = [] if seen is None else seen
+
+    async def read():
+        async for piece in service.process_inference_stream(ASK, config, tenant_id='t1', **kwargs):
+            seen.append(piece)
+        return seen
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize('first', [[CUT], ['Your cre', CUT]])            # the second: received, but still held back
+def test_e2a_063_an_error_before_the_first_shown_piece_is_retried(first):
+    service, failed = Service(streams=[first, ['Hello ', 'you']]), []
+    assert ''.join(stream(service, failed_keys=failed)) == 'Hello you'
+    assert service.attempts == 2 and failed == []
+
+
+def test_e2a_063_after_a_shown_piece_nothing_is_retried():
+    service, seen, failed = Service(streams=[['Hello', CUT], ['again']]), [], []
+    with pytest.raises(ConnectionError):
+        stream(service, {'dlp_enabled': False}, seen, correlation_id='c1', failed_keys=failed)
+    assert seen == ['Hello'] and service.attempts == 1 and failed == ['c1']
+
+
+@pytest.mark.parametrize('error, retries, attempts', [(CUT, 1, 2), (CUT, 0, 1), (ValueError('bad request'), 2, 1)])
+def test_e2a_063_a_stream_follows_the_retry_rules_of_a_normal_call(error, retries, attempts):
+    service = Service(streams=[[error]])
+    with pytest.raises(type(error)):
+        stream(service, {'llm_max_retries': retries})
+    assert service.attempts == attempts
+
+
+def test_e2a_063_the_option_ends_a_stream_with_its_result():
+    service = Service(streams=[['Let me ', 'look.', CLOSING]])
+    prices = {'model_price_table': {'m1': {'input_per_mtok': 1.0, 'output_per_mtok': 2.0}}}
+    *text, result = stream(service, prices, include_result=True, correlation_id='c1')
+    assert ''.join(text) == 'Let me look.' == result['text'] and result['status'] == 'SUCCESS'
+    assert result['tool_calls'] == CLOSING['tool_calls'] and result['action'] == 'TOOL_CALL_DETECTED'
+    assert result['stop_reason'] == 'tool_use' and result['usage'] == CLOSING['usage'] and result['tokens_used'] == 120
+    assert result['cost_usd'] == pytest.approx(140 / 1e6) and result['correlation_id'] == 'c1'
+
+
+@pytest.mark.parametrize('closing', [CLOSING, ModelResult(text='', stop_reason='max_tokens', usage=Usage(1, 1))])
+def test_e2a_063_without_the_option_a_caller_still_gets_only_text(closing):
+    assert ''.join(stream(Service(streams=[['a ', 'b', closing]]))) == 'a b'
+
+
+def test_e2a_063_an_adapter_without_a_closing_result_still_gives_one():
+    *text, result = stream(Service(streams=[['a ', 'b']]), include_result=True)
+    assert text == ['a b'] and result['text'] == 'a b' and result['physical_success'] and 'stop_reason' not in result
+
+
+def test_e2a_063_a_cut_answer_is_marked():
+    closing = ModelResult(stop_reason='max_tokens', usage=Usage(1, 1))
+    assert stream(Service(streams=[['a', closing]]), include_result=True)[-1]['truncated'] is True
+
+
+@pytest.mark.parametrize('end', [{'text': '', 'stop_reason': 'refusal', 'metadata': {'refusal_category': 'policy'}},
+                                 ModelRefusal('p', 'm1', '', 'policy')])
+def test_e2a_063_a_refusal_is_reported_as_in_a_normal_call(end):
+    failed = []
+    result = stream(Service(streams=[['a', end]]), include_result=True, failed_keys=failed)[-1]
+    assert result['status'] == 'REFUSED' and result['refusal']['category'] == 'policy' and failed == []
+
+
+def test_e2a_063_the_result_is_masked_like_the_text():
+    *text, result = stream(Service(streams=[['card 4111 1111 ', '1111 1111 ok', CLOSING]]), include_result=True)
+    assert '4111' not in ''.join(text) + result['text'] and result['dlp_redactions'] == 1
+
+
+def test_e2a_063_streams_count_for_the_circuit_breaker():
+    config = {'circuit_failure_threshold': 2, 'llm_max_retries': 0, 'dlp_enabled': False}
+    service = Service(streams=[['shown', CUT], [CUT], ['fine']], config=config)
+    for _ in range(2):                                      # a failure in the middle counts too
+        with pytest.raises(ConnectionError):
+            stream(service)
+    with pytest.raises(CircuitOpenError):
+        stream(service)
+    assert service.attempts == 2
+
+
+def test_e2a_063_a_stream_that_its_reader_leaves_does_not_block_the_circuit():
+    config = {'circuit_failure_threshold': 1, 'circuit_reset_seconds': 0.0, 'llm_max_retries': 0, 'dlp_enabled': False}
+    service = Service(streams=[[CUT], ['a', 'b'], ['fine']], config=config)
+    with pytest.raises(ConnectionError):
+        stream(service)
+
+    async def leave():
+        pieces = service.process_inference_stream(ASK, tenant_id='t1')
+        assert await anext(pieces) == 'a'                   # the probe of the half-open circuit
+        await pieces.aclose()
+    asyncio.run(leave())
+    assert stream(service) == ['fine'] and service.inflight == 0
+
+
+def test_e2a_063_a_cancelled_probe_does_not_block_the_circuit():
+    service = Service(answer=CUT, config={'circuit_failure_threshold': 1, 'circuit_reset_seconds': 0.0,
+                                          'llm_max_retries': 0})
+    assert infer(service)['status'] == 'FAILED'
+    service.streams = [[5.0]]
+
+    async def cancel():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(anext(service.process_inference_stream(ASK, tenant_id='t1')), 0.02)
+    asyncio.run(cancel())
+    service.answer = {'text': 'ok'}
+    assert infer(service)['status'] == 'SUCCESS'
+
+
+@pytest.mark.parametrize('pieces', [[5.0, 'late'], ['a', 5.0, 'late']])
+def test_e2a_063_the_deadline_bounds_the_wait_for_a_piece(pieces):
+    service, started = Service(streams=[pieces]), time.monotonic()
+    with pytest.raises(DeadlineExceeded):
+        stream(service, {'dlp_enabled': False}, deadline=0.05)
+    assert time.monotonic() - started < 2 and service.attempts == 1
+
+
+def test_e2a_063_the_quota_is_settled_once_with_the_reported_tokens():
+    service = Service(streams=[[CUT], ['a', CLOSING]], config={'max_tpm': 100000, 'max_output_tokens': 1000})
+    settled = []
+    original = service._BaseLLMAgentService__settle_quota
+    service._BaseLLMAgentService__settle_quota = lambda *a, **k: (settled.append(k['used']), original(*a, **k))
+    stream(service)
+    assert settled == [120] and service._tpm_tokens == pytest.approx(100000 - 120, abs=5)
+
+
+def test_emp_050_the_span_of_a_stream_belongs_to_the_adapter_not_to_the_reader():
+    engine, inside = Tracer(), []
+
+    class Watching(Service):
+        async def _dispatch_upstream_stream(self, *args, **kwargs):
+            inside.append(engine.current.get())
+            async for piece in super()._dispatch_upstream_stream(*args, **kwargs):
+                yield piece
+
+    service = Watching(streams=[['a', 'b', CLOSING]], config={'observability_engine': engine, 'dlp_enabled': False})
+
+    async def read():
+        pieces = service.process_inference_stream(ASK, tenant_id='t1')
+        await anext(pieces)
+        assert engine.current.get() is None
+        await asyncio.create_task(pieces.aclose())           # closed from another context
+    asyncio.run(read())
+    stream(service)
+    left, whole = engine.spans
+    assert inside == [left, whole] and left.errors == whole.errors == []
+    assert whole.attributes['e2a.stream'] is True and whole.attributes['gen_ai.usage.input_tokens'] == 100
+    service.streams, service.attempts = [[ValueError('bad')]], 0
+    with pytest.raises(ValueError):
+        stream(service)
+    assert engine.spans[-1].errors == [('ValueError', 'bad')]
