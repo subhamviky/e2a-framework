@@ -420,6 +420,31 @@ Fixed on the current branches: the missing `a2c_concurrency` module; `DeveloperP
 
 **Interfaces that changed.** A generated Python service now imports `e2a` (not a copied `common/e2a_base.py`), so the E2A version is pinned in its `pyproject.toml`; the G2C critic checks generated code with `e2a.conformance`. Every other hand-off contract in Section 7 is unchanged. Following Section 12's rules, the v1.1 adapters stay until v1.3.
 
+### 15.1 The family today
+
+Table 10 is the state at v1.2. **Table 11 — The releases that belong together (28 December 2026)**
+
+| Package | Version | Pins |
+|---|---|---|
+| E2A core, with the CQRS and AI-DLC profiles | `v1.27.0` | — |
+| Adapters | `1.17.0`, in the core tag `v1.27.0` | — |
+| e2a-java | `1.24.0`, in the core tag `v1.27.0` | — |
+| Orchestration (optional) | `v0.6.0` | core `v1.27.0` |
+| Managed providers (optional) | `v0.6.1` | core `v1.27.0`, adapters `1.17.0` |
+| A2C, with P0 and G2C | `v1.20.1` | core `v1.27.0` |
+
+The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier combinations.
+
+**Contracts between the frameworks that are new since v1.26.0:**
+
+| Contract | Owner | Who relies on it |
+|---|---|---|
+| A model step cannot choose what an approved step posts (`MODEL_AFTER_APPROVAL`) | E2A core | G2C refuses to generate such an agent; the applications propose in one step and post in the next |
+| A chat turn is reserved in the `ConversationStore` before any model call, and stored whole (`run_turn()`) | E2A core | `converse()` of orchestration; an interactive A2C session |
+| An approval can end (`approval_ttl_seconds`), and a decision can carry a reason | E2A core | Every checkpoint store: `decide()` accepts `decision_reason` |
+
+These three are in Python. e2a-java has no conversation store and no `resume()`, and does not refuse a model step in an agent that posts after an approval, so keep the model out of that agent.
+
 ## Appendix A. Glossary
 
 | Term | Definition |
