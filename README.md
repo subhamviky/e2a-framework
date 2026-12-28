@@ -181,7 +181,7 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.27.0` (current; a chat turn runs once and is stored whole; a history window; approvals that end) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
+| `v1.27.0` (current; a chat turn runs once and is stored whole; a history window; approvals that end) | `v1.20.1` pins it | No DSA change |
 | `v1.26.0` (an approval covers only what the approver saw; a tool call and its results stay together in the context budget) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
 | `v1.25.0` (a search filter for rights inside one tenant, late index events, streams with a retry and a result, spans, critical evaluation cases) | `v1.20.0` pins it | No DSA change |
 | `v1.24.0` (injected text is found in every field; amounts, `NaN` scores and tenant names with `#` are told apart) | Follows in A2C's changelog | No DSA change |
