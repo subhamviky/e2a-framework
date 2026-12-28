@@ -1011,7 +1011,7 @@ class ReleaseGate(ProjectReleaseGate):
 | `grounded` | `evaluate_answer` of the gate's `rag_pipeline` scores at least the value; `NaN` (nothing was measured) fails |
 | `trajectory` | `tools_required`, `tools_forbidden`, `tools_order`, `max_tool_calls`, `args`, `steps_required` |
 
-The lowest check decides the score, and the reasons appear in the gate report. `eval_trials` (default 1) runs each case several times and reports the mean, the minimum, the spread and pass@k. Each result says what produced it: `evidence_kind` (wiring, quality, live), the profile and the model.
+The lowest check decides the score, and the reasons appear in the gate report. `eval_trials` (default 1) runs each case several times and reports the mean, the minimum, the spread and pass@k. A case with `"critical": true` (v1.25.0) must pass in every trial, else the gate fails whatever the average is; use it for tenant separation, refusals and amounts. The report lists every case that did not pass under `failed_cases`. With a real model set `eval_trials` to 3 or more, so that one lucky run does not decide. Each result says what produced it: `evidence_kind` (wiring, quality, live), the profile and the model.
 
 ### 2.21.3 Online evaluation
 

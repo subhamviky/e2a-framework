@@ -11,7 +11,9 @@ from e2a import (BaseAgent, BaseEmbeddingModel, BaseIndexingPipeline, BaseLLMAge
                  BaseRAGPipeline, BaseReranker, BaseToolService, BaseVectorIndex, CircuitOpenError, DeadlineExceeded,
                  DehydrationInterrupt, FilterNotSupported, ModelRefusal, ModelResult, RAGPipeline, SearchFilter, Usage)
 from e2a.conformance import check_sources
+from e2a.evals import EvalOutcome
 from e2a.port_contract import check_vector_index
+from e2a.release import ProjectReleaseGate, gate_report
 from e2a_inmemory_adapters import InMemoryVectorIndex
 
 ASK = [{'role': 'user', 'content': 'What is due?'}]
@@ -626,3 +628,54 @@ def test_a_hit_carries_the_fields_of_a_citation():
     Indexing(index).ingest([{'id': 'd', 'text': 'terms', 'source': 's3://b/a.pdf', 'page': 4}], tenant_id='t1')
     hit, = Retrieval(index).retrieve('terms', tenant_id='t1')
     assert (hit['source'], hit['page'], 'version' in hit) == ('s3://b/a.pdf', 4, False)
+
+
+# ------------------------------------------------------------------ critical evaluation cases (E2A-073)
+def gate(tmp_path, cases, scores, **config):
+    """Ten cases; scores: case id -> one score or outcome per trial, others get 1.0."""
+    (tmp_path / 'evals').mkdir(exist_ok=True)
+    (tmp_path / 'src').mkdir(exist_ok=True)
+    (tmp_path / 'evals' / 'golden.json').write_text(json.dumps(cases))
+    left = {name: iter(values) for name, values in scores.items()}
+
+    class Gate(ProjectReleaseGate):
+        def _score_case(self, case): return next(left[case['id']]) if case['id'] in left else 1.0
+    made = Gate(root=tmp_path, run_tests=False)
+    return gate_report(made, made.run_pipeline({'release_gate_allow_missing_evals': True, **config}))
+
+
+CASES = [{'id': f'c{i}', 'input': {}} for i in range(9)]
+LEAK = EvalOutcome(0.0, passed=False, reason='tenant leak')
+
+
+def test_e2a_073_a_failed_critical_case_fails_the_gate_whatever_the_average(tmp_path):
+    report = gate(tmp_path, CASES + [{'id': 'leak', 'critical': True}], {'leak': [LEAK]})
+    assert report['status'] == 'FAILED' and report['rag_eval_score'] == pytest.approx(0.9)
+    assert 'leak (0 of 1 trials passed: tenant leak)' in report['error'] and 'ragas_gate' not in report['stages']
+
+
+def test_e2a_073_a_critical_case_must_pass_in_every_trial(tmp_path):
+    cases = CASES + [{'id': 'leak', 'critical': True}]
+    report = gate(tmp_path, cases, {'leak': [1.0, 1.0, 0.0]}, eval_trials=3)
+    assert report['status'] == 'FAILED' and '2 of 3 trials passed' in report['error']
+    assert gate(tmp_path, cases, {'leak': [1.0] * 3}, eval_trials=3)['status'] == 'SUCCESS'
+
+
+def test_e2a_073_a_threshold_does_not_turn_a_failed_check_into_a_pass(tmp_path):
+    cases = CASES + [{'id': 'leak', 'critical': True, 'threshold': 0.8}]
+    almost = lambda passed: [EvalOutcome(0.9, passed=passed, reason='' if passed else 'tenant leak')]
+    assert gate(tmp_path, cases, {'leak': almost(False)})['status'] == 'FAILED'
+    assert gate(tmp_path, cases, {'leak': almost(None)})['status'] == 'SUCCESS'
+
+
+def test_e2a_073_without_the_mark_the_result_is_the_same_and_the_report_lists_the_case(tmp_path):
+    report = gate(tmp_path, CASES + [{'id': 'leak'}], {'leak': [LEAK]})
+    assert report['status'] == 'SUCCESS' and report['rag_eval_score'] == pytest.approx(0.9)
+    assert report['evidence']['evaluation'][-1] == {'case': {'id': 'leak'}, 'score': 0.0, 'reasons': ['tenant leak']}
+    assert report['evidence']['failed_cases'] == [{'case': 'leak', 'critical': False, 'score': 0.0, 'passed_trials': 0,
+                                                   'trials': 1, 'reasons': ['tenant leak']}]
+
+
+def test_e2a_073_a_misspelled_mark_is_not_ignored(tmp_path):
+    report = gate(tmp_path, CASES + [{'id': 'leak', 'critical': 'yes'}], {})
+    assert report['status'] == 'FAILED' and 'critical must be true or false' in report['error']

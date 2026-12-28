@@ -28,6 +28,12 @@ v1.9.0 (hub design note EV-01):
     mechanics and the service's wiring), `quality` (recorded answers of a real model, set by the
     project) or `live` (E2A_SWAP_LIVE=true: real calls), with the profile and model.
 
+v1.25.0 (E2A-073): a case with `"critical": true` must pass in every trial, whatever the average is;
+else the status is FAILED. A case passes when its outcome says so (every check of `expect`, or
+the case's `threshold`); a plain score without a threshold passes at 1.0. The report lists every
+case that did not pass in all trials under evidence.failed_cases, critical or not. With a real
+model set eval_trials above 1, so that one lucky run does not decide.
+
     python -m e2a.release [--root .] [--skip-tests] [--allow-missing-evals] [--report release-gate-report.json]
 
 A project gate is a subclass; its module calls run_release_gate(gate_class=MyGate).
@@ -163,29 +169,42 @@ class ProjectReleaseGate(BasePipeline):
         if not path.is_file():
             self.notes['ragas_gate'] = f'{NOT_CONFIGURED}: no {self.evaluation_set}'
             return NOT_CONFIGURED
-        rows = []
+        rows, failed = [], []
         trials = max(1, int(resolve_config('eval_trials', config, kwargs)))
         self.evidence['run'] = self._run_metadata(trials)
-        for case in load_cases(path):
-            outcomes = []
+        for number, case in enumerate(load_cases(path), 1):
+            if not isinstance(case.get('critical', False), bool):
+                raise ValueError(f"{path.name}: case {case.get('id', number)}: critical must be true or false")
+            outcomes, refused = [], []
             for _ in range(trials):
                 value = self._score_case(case)
                 if not isinstance(value, EvalOutcome) and not 0.0 <= float(value) <= 1.0:
                     raise ValueError(f'_score_case returned {value}; a score is between 0 and 1')
+                refused.append(isinstance(value, EvalOutcome) and value.passed is False)   # before a threshold is applied
                 outcomes.append(as_outcome(value, case.get('threshold')))
             scores = [o.score for o in outcomes]
+            passes = [o.passed if o.passed is not None else o.score >= 1.0 for o in outcomes]
             row = {'case': case, 'score': sum(scores) / len(scores)}
             if trials > 1:
                 row.update({'trials': trials, 'scores': scores, 'min': min(scores),
                             'stdev': round(statistics.pstdev(scores), 4),
-                            'pass_at_k': any(o.passed if o.passed is not None else o.score >= 1.0
-                                              for o in outcomes)})
+                            'pass_at_k': any(passes)})
             reasons = sorted({o.reason for o in outcomes if o.reason})
             if reasons:
                 row['reasons'] = reasons
             rows.append(row)
+            passes = [ok and not no for ok, no in zip(passes, refused)]
+            if not all(passes):
+                failed.append({'case': str(case.get('id', number)), 'critical': case.get('critical', False),
+                               'score': row['score'], 'passed_trials': sum(passes), 'trials': trials, 'reasons': reasons})
         self.evidence['evaluation'] = rows
+        self.evidence['failed_cases'] = failed
         return sum(r['score'] for r in rows) / len(rows)
+
+    def _failed_critical_cases(self) -> List[str]:
+        return [f"{f['case']} ({f['passed_trials']} of {f['trials']} trials passed"
+                + (f": {'; '.join(f['reasons'])}" if f['reasons'] else '') + ')'
+                for f in self.evidence.get('failed_cases', []) if f['critical']]
 
     def _run_dynamic_security_checks(self, config, **kwargs) -> bool:
         path = self.root / self.redteam_set
@@ -265,6 +284,9 @@ def run_release_gate(argv: Optional[List[str]] = None, gate_class=ProjectRelease
     report = gate_report(gate, gate.run_pipeline(config))
     Path(args.report).write_text(json.dumps(report, indent=2, default=str), encoding='utf-8')
     print(json.dumps({k: report[k] for k in ('status', 'stages', 'rag_eval_score') if k in report}, indent=2))
+    for f in gate.evidence.get('failed_cases', []):
+        print(f"case {f['case']} did not pass{' (critical)' if f['critical'] else ''}: "
+              f"{f['passed_trials']} of {f['trials']} trials, score {f['score']:.2f}", *f['reasons'])
     if report['status'] != 'SUCCESS':
         print(f"{report['status']}:", report.get('error'))
     return 0 if report['status'] == 'SUCCESS' else 1
