@@ -176,6 +176,7 @@ def _find(name: str) -> Path:
 
 
 def available_profiles() -> List[str]:
+    """The names of all profiles that E2A and the registered provider packages ship."""
     names = set()
     for directory in _profile_dirs():
         for suffix in ('json', 'yaml', 'yml'):
@@ -186,6 +187,8 @@ def available_profiles() -> List[str]:
 
 @dataclass(frozen=True)
 class Profile:
+    """A named deployment: its provider and cloud, the features it needs, which class serves each seam (bindings),
+    and its configuration values."""
     name: str
     provider: str
     cloud: str = ''
@@ -200,6 +203,8 @@ class Profile:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], source: Optional[str] = None, _seen: tuple = ()) -> 'Profile':
+        """A profile from the data of a profile file. Applies `extends`, fills ${VAR} placeholders from the
+        environment, and raises ValueError for unknown fields and seams."""
         unknown = set(data) - _PROFILE_FIELDS
         if unknown:
             raise ValueError(f"profile {source or data.get('name')}: unknown fields {sorted(unknown)}")
@@ -230,6 +235,7 @@ class Profile:
 
     @classmethod
     def load(cls, name_or_path: str, _seen: tuple = ()) -> 'Profile':
+        """Read a profile by its name, or from the path of a JSON or YAML file."""
         path = Path(name_or_path)
         if not path.suffix:
             path = _find(name_or_path)
@@ -273,6 +279,8 @@ class Bindings:
         return {**self._overrides, 'profile_settings': dict(self.profile.config)}
 
     def get(self, seam: str) -> Any:
+        """The object bound to a seam, such as "llm_service", built on first use. None when the profile binds
+        nothing there; KeyError for a name that is no seam."""
         if seam not in SEAMS:
             raise KeyError(seam)
         if seam not in self._built:
@@ -291,6 +299,7 @@ class Bindings:
         raise AttributeError(seam)
 
     def bound(self) -> List[str]:
+        """The names of the seams that have a binding."""
         return [s for s in SEAMS if s in self._factories or self._built.get(s) is not None]
 
     def setting(self, key: str) -> Any:

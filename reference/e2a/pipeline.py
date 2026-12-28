@@ -47,6 +47,8 @@ NOT_CONFIGURED = 'NOT_CONFIGURED'
 
 
 class BasePipeline(ABC, _PropagationMixin):
+    """The delivery gates of a project. run_pipeline() runs seven stages in a fixed order and stops at the first
+    failure; a subclass implements the stages."""
  
     def __init__(self):
         # One image per E2A class family that deploys as its own
@@ -115,6 +117,9 @@ class BasePipeline(ABC, _PropagationMixin):
             rag_score = self._run_rag_eval(config, **kwargs)
             unchecked = ['ragas_gate'] if rag_score == NOT_CONFIGURED else []
             report['rag_eval_score'] = None if unchecked else rag_score
+            critical = [] if unchecked else self._failed_critical_cases()     # v1.25.0 (E2A-073): an average cannot hide these
+            if critical:
+                raise ValueError(f"RAGAS gate failed: {len(critical)} critical case(s) did not pass: {'; '.join(critical[:5])}.")
             if not unchecked and rag_score != rag_score:       # NaN: the evaluation measured nothing (E2A-074)
                 raise ValueError(f'RAGAS gate failed: the score is NaN, so nothing was measured; threshold {min_faithfulness}.')
             if not unchecked and not rag_score >= min_faithfulness:
@@ -162,6 +167,11 @@ class BasePipeline(ABC, _PropagationMixin):
             report['message_log'] = message_log
         return report
  
+    def _failed_critical_cases(self) -> List[str]:
+        """Hook (v1.25.0): the cases of the last _run_rag_eval that must pass and did not, one text each.
+        Any entry fails the gate, whatever the average score is. Default: none."""
+        return []
+
     def _incomplete_reason(self, stages: List[str]) -> str:
         """Hook (v1.23.0): report['error'] of an INCOMPLETE run; stages: those without any cases."""
         return (f"no cases for {', '.join(stages)}: add them, or set release_gate_allow_missing_evals "

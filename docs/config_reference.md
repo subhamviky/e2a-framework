@@ -41,7 +41,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
 | structured_output_strict | E2A_STRUCTURED_OUTPUT_STRICT | False | v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it |
 | reasoning_effort | LLM_REASONING_EFFORT | (unset) | v1.6.1: minimal | low | medium | high | max; providers map it to their own control |
-| model_price_table | E2A_MODEL_PRICE_TABLE | {} | v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok}} USD — sets cost_usd on results |
+| model_price_table | E2A_MODEL_PRICE_TABLE | {} | v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD — sets cost_usd on results; v1.25.0: a missing cache price is the input price |
 | quota_authority | E2A_QUOTA_AUTHORITY | 'e2a' | v1.6.1: e2a (the pod token bucket admits) | gateway (a gateway enforces quota; E2A skips its bucket, keeps concurrency) |
 | admission_throttle_decay | E2A_ADMISSION_THROTTLE_DECAY | 0.5 | v1.6.1: a provider throttle multiplies the pod admission share by this |
 | admission_throttle_floor | E2A_ADMISSION_THROTTLE_FLOOR | 0.1 | v1.6.1: the lowest admission share after throttles |
@@ -180,6 +180,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | faithfulness_threshold | FAITHFULNESS_THRESHOLD | 0.85 | BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate |
 | rag_top_k | RAG_TOP_K | 5 | BaseRAGPipeline.retrieve() — result count |
+| rag_candidates | RAG_CANDIDATES | 20 | v1.25.0: BaseRAGPipeline.retrieve() — passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used |
 | embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | BaseRAGPipeline.__embed() |
 | hybrid_alpha | HYBRID_ALPHA | 0.5 | BaseRAGPipeline._search_index() — vector vs keyword weight |
 | similarity_metric | SIMILARITY_METRIC | 'COSINE' | BaseRAGPipeline._search_index() io_config |
@@ -197,6 +198,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | auth_token | TOOL_AUTH_TOKEN | (unset) | BaseToolService.__http_post() |
 | mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService.get_endpoint() |
 | mcp_protocol_version | MCP_PROTOCOL_VERSION | '2025-06-18' | BaseMCPServer.serve() |
+| mcp_client_protocol_version | MCP_CLIENT_PROTOCOL_VERSION | (unset) | v1.25.0: provider MCP gateway tools — the revision the client speaks; unset: what client and server agree on |
 | mcp_server_name | MCP_SERVER_NAME | 'e2a-mcp-server' | BaseMCPServer — logging identity |
 | tool_filter | MCP_TOOL_FILTER | (unset) | BaseMCPServer — exposed-tool allow-list |
 | mcp_server_registry | MCP_SERVER_REGISTRY_PATH | {} | _resolve_tool_call() — checked first |

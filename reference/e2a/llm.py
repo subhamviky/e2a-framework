@@ -14,6 +14,7 @@ import threading
 import contextlib
 import random
 import concurrent.futures
+import contextvars
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
@@ -21,10 +22,11 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
-from .llm_types import ModelResult
+from .llm_types import ModelResult, Usage
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
 from .config import is_set, resolve_config
+from .observability import open_span
 from .resilience import ResiliencePolicy
 from ._propagation import _PropagationMixin
  
@@ -98,6 +100,29 @@ class StructuredOutputUnsupported(ValueError):
 
 class StructuredOutputInvalid(ValueError):
     """structured_output_strict: the model's structured result does not match the schema."""
+
+
+class _InContext:
+    """Await something so that each of its steps runs in the given context, in the caller's own task
+    (a task per step would break the timeouts and connections of a client library)."""
+    __slots__ = ('_awaitable', '_context')
+
+    def __init__(self, awaitable, context):
+        self._awaitable, self._context = awaitable, context
+
+    def __await__(self):
+        steps = self._awaitable.__await__()
+        step, value = steps.send, None
+        while True:
+            try:
+                waiting = self._context.run(step, value)
+            except StopIteration as done:
+                return done.value
+            try:
+                value = yield waiting
+                step = steps.send
+            except BaseException as error:
+                step, value = steps.throw, error
 
 
 class _TenantPermit:
@@ -194,16 +219,28 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         cfg = {**self._config, **(config or {})}
         failed_keys = failed_keys if failed_keys is not None else []
         failed_before = len(failed_keys)
-        payload = await self.__infer(messages, config, correlation_id, io_config, idempotency_key, tenant_id,
-                                     message_log, failed_keys, deadline, **kwargs)
-        if route_depth == 0 and payload.get('status') in ('FAILED', 'REFUSED'):
-            routed = await self.__route(payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
-                                        tenant_id, message_log, failed_keys, deadline, kwargs)
-            if routed is not None:
-                del failed_keys[failed_before:]          # the routed answer stands: no failed key
-                payload = routed
-        self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx)
-        return payload
+        with self.__model_span(cfg, kwargs, tenant_id, correlation_id, telemetry_ctx) as span:
+            payload = await self.__infer(messages, config, correlation_id, io_config, idempotency_key, tenant_id,
+                                         message_log, failed_keys, deadline, **kwargs)
+            if route_depth == 0 and payload.get('status') in ('FAILED', 'REFUSED'):
+                routed = await self.__route(payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
+                                            tenant_id, message_log, failed_keys, deadline, kwargs)
+                if routed is not None:
+                    del failed_keys[failed_before:]          # the routed answer stands: no failed key
+                    payload = routed
+            span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
+            if payload.get('status') == 'FAILED':
+                span.record_error(str(payload.get('error_type')), payload.get('error'))
+            return payload
+
+    def __model_span(self, cfg, kwargs, tenant_id, correlation_id, telemetry_ctx, stream=False) -> open_span:
+        """v1.25.0: the span of one model call; retries and a routed second call are inside it."""
+        model = self._resolve_param('model_id', cfg, kwargs)
+        return open_span(cfg.get('observability_engine'), 'model', f'chat {model}', {
+            'gen_ai.operation.name': 'chat', 'gen_ai.provider.name': getattr(self, 'provider', None),
+            'gen_ai.request.model': model, 'e2a.stream': stream or None, 'e2a.tenant_id': tenant_id,
+            'e2a.correlation_id': correlation_id, 'e2a.agent': telemetry_ctx.get('agent'),
+            'e2a.workflow_step': telemetry_ctx.get('step')})
 
     async def __route(self, payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
                       tenant_id, message_log, failed_keys, deadline, kwargs):
@@ -233,7 +270,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             return None                                     # first matching route only
         return None
 
-    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx):
+    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx) -> Dict[str, Any]:
         usage = payload.get('usage') or {}
         model = self._resolve_param('model_id', cfg, kwargs)
         attributes = {
@@ -245,23 +282,33 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             'gen_ai.response.finish_reasons': payload.get('stop_reason'),
             'gen_ai.usage.input_tokens': usage.get('input_tokens'),
             'gen_ai.usage.output_tokens': usage.get('output_tokens'),
+            'e2a.usage.cache_read_tokens': usage.get('cache_read_tokens'),
+            'e2a.usage.cache_write_tokens': usage.get('cache_write_tokens'),
         }
         prices = (self._resolve_param('model_price_table', cfg, kwargs) or {}).get(model)
         if prices and payload.get('status') == 'SUCCESS':
             inp = usage.get('input_tokens') if usage else payload.get('tokens_used', 0)
             out = usage.get('output_tokens', 0) if usage else 0
-            cost = (float(inp or 0) * float(prices.get('input_per_mtok', 0))
-                    + float(out or 0) * float(prices.get('output_per_mtok', 0))
-                    + float(usage.get('cache_read_tokens', 0) or 0) * float(prices.get('cache_read_per_mtok', 0))) / 1e6
+            in_price = float(prices.get('input_per_mtok') or 0)
+
+            def cached(kind):
+                # v1.25.0 (EMP-025): a cache price that is not given is the input price, never zero
+                price = prices.get(f'cache_{kind}_per_mtok')
+                return float(usage.get(f'cache_{kind}_tokens') or 0) * (in_price if price is None else float(price))
+
+            cost = (float(inp or 0) * in_price + float(out or 0) * float(prices.get('output_per_mtok') or 0)
+                    + cached('read') + cached('write')) / 1e6
             payload['cost_usd'] = round(cost, 8)
             attributes['e2a.cost_usd'] = payload['cost_usd']
-        self._record_telemetry({k: v for k, v in attributes.items() if v is not None}, cfg)
+        attributes = {k: v for k, v in attributes.items() if v is not None}
+        self._record_telemetry(attributes, cfg)
+        return attributes
 
     def _record_telemetry(self, attributes: Dict[str, Any], config: Dict[str, Any]) -> None:
         """Hook (v1.6.1): enrich the active OpenTelemetry span (when the OpenTelemetry API is
         installed and a span is recording; the vendors' SDK instrumentation creates it) and
         pass the attributes to a bound observability engine's record_inference(). E2A adds
-        tenant, correlation, agent, step, refusal or fallback and cost; it emits no spans."""
+        tenant, correlation, agent, step, refusal or fallback and cost."""
         engine = (config or {}).get('observability_engine')
         if engine is not None and callable(getattr(engine, 'record_inference', None)):
             engine.record_inference(dict(attributes))
@@ -384,49 +431,15 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                         raise NFRViolationError(
                             f'LLM inference latency SLO breached: > {up_timeout:.2f}s')
 
-                # v1.5.1: model calls are retried (they have no side effect) when the
-                # failure is transient, throttled or overloaded, honouring Retry-After
-                # within the deadline; throttling does not count toward the circuit.
-                retry_on = set(self._resolve_param('llm_retry_on', cfg, kwargs))
-                circuit_counts = set(self._resolve_param('circuit_counts', cfg, kwargs))
-                retry_after_cap = float(self._resolve_param('llm_retry_after_cap', cfg, kwargs))
-
-                def _retryable(e):
-                    c = self._classify_error(e)
-                    return c.kind in retry_on and (c.retry_after is None or c.retry_after <= retry_after_cap)
-
-                def _counts(e):
-                    kind = self._classify_error(e).kind
-                    if kind == 'throttled':
-                        self.__throttled(cfg)              # v1.6.1 (P7 b): admit less, for a while
-                    return kind in circuit_counts
-
-                raw = await self._resilience.call(
-                    _upstream, deadline=deadline,
-                    max_retries=int(self._resolve_param('llm_max_retries', cfg, kwargs)),
-                    retryable=_retryable,
-                    counts_for_circuit=_counts,
-                    delay_for=lambda e: self._classify_error(e).retry_after)
+                raw = await self._resilience.call(_upstream, deadline=deadline, **self.__retry_rules(cfg, kwargs))
                 if isinstance(raw, ModelResult):          # v1.6.0: canonical result or legacy dict
                     raw = raw.to_raw()
                 if isinstance(raw, dict) and raw.get('stop_reason') == 'refusal':
                     raise ModelRefusal(getattr(self, 'provider', 'model'), str(model_id), str(raw.get('text') or ''),
                                        str((raw.get('metadata') or {}).get('refusal_category') or ''))
 
-            payload = self._format_and_validate_output(
-                raw, kwargs.get('response_schema'), model_id, cache_handle is not None,
-                correlation_id, tenant_id, cfg)
-            payload['tokens_used'] = self.__track_usage(prepared, raw)
-            # v1.5.1: the provider's metadata is kept (stop reason, request id, token split);
-            # the base's own fields win on a clash.
-            provider_meta = dict(raw.get('metadata') or {}) if isinstance(raw, dict) else {}
-            payload['metadata'] = {**provider_meta, 'model_id': model_id, 'tokens_used': payload['tokens_used']}
-            for field in ('stop_reason', 'usage', 'provider_request_id'):
-                value = raw.get(field) if isinstance(raw, dict) and field in raw else provider_meta.get(field)
-                if value is not None:
-                    payload[field] = value
-            if payload.get('stop_reason') == 'max_tokens':
-                payload['truncated'] = True          # v1.6.0: the answer was cut by the token limit
+            payload = self.__as_payload(raw, prepared, kwargs.get('response_schema'), model_id, cache_handle is not None,
+                                        correlation_id, tenant_id, cfg)
             problems = self.__check_structured(payload, kwargs.get('response_schema'))
             if self._resolve_param('dlp_enabled', cfg, kwargs) and 'text' in payload:
                 payload['text'], payload['dlp_redactions'] = self._redact_sensitive(payload['text'])
@@ -450,8 +463,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         except ModelRefusal as refusal:
             # v1.6.0: a policy outcome, not a fault: no failed key, no _handle_error
             self.__settle_quota(quota, dispatched, used=None)
-            payload = {'status': 'REFUSED', 'correlation_id': correlation_id, 'tenant_id': tenant_id,
-                       'refusal': refusal.as_dict(), 'text': '', 'physical_success': False, 'tokens_used': 0}
+            payload = self.__refused(refusal, correlation_id, tenant_id)
         except Exception as e:
             self.__settle_quota(quota, dispatched, used=None)
             key = idempotency_key or correlation_id
@@ -477,7 +489,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             correlation_id: str = None, io_config: Dict[str, Any] = None,
             idempotency_key: str = None, tenant_id: str = None,
             message_log: List[dict] = None, failed_keys: List[str] = None,
-            deadline: Any = None, **kwargs) -> AsyncGenerator[str, None]:
+            deadline: Any = None, include_result: bool = False, **kwargs) -> AsyncGenerator[Any, None]:
         """Streaming sibling of process_inference(). Same admission
         (sanitise, context budget, quota, tenant + pod permit) and the
         same failure bookkeeping, then yields DLP-screened text chunks.
@@ -485,9 +497,45 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         recorded (failed_keys + _handle_error) and re-raised to the
         consumer. Total-latency SLO is not enforced mid-stream; the
         permit is held for the life of the stream, so consumers must
-        iterate it to completion or aclose() it."""
+        iterate it to completion or aclose() it.
+
+        v1.25.0 (E2A-063):
+        * a failure before the first piece was yielded is retried by the rules of process_inference
+          (llm_max_retries, llm_retry_on, Retry-After, retry budget); after it, never. The circuit
+          breaker counts streams, and the deadline also bounds the wait for each piece;
+        * include_result=True: after the last text piece one dict follows, the result
+          process_inference would return (status, whole text, stop_reason, tool_calls, usage,
+          truncated, cost_usd), as far as the adapter reports it. A refusal is then status REFUSED
+          instead of a silent end or a ModelRefusal. Without the option only text is yielded.
+        model_routes and the semantic cache do not apply to streams."""
         cfg = {**self._config, **(config or {})}
         correlation_id = correlation_id or str(uuid.uuid4())
+        named = {'agent': kwargs.get('agent_name'), 'step': kwargs.get('workflow_step')}
+        span = self.__model_span(cfg, kwargs, tenant_id, correlation_id, named, stream=True)
+        # The stream runs in a copy of the context. So its span is current for the adapter only, not for
+        # the code that reads the stream, and it can be ended wherever the reader stops.
+        context = contextvars.copy_context()
+        pieces = self.__stream(messages, cfg, correlation_id, io_config, idempotency_key, tenant_id, message_log,
+                               failed_keys, deadline, include_result, span, named, kwargs)
+        context.run(span.__enter__)
+        try:
+            try:
+                while True:
+                    try:
+                        piece = await _InContext(pieces.__anext__(), context)
+                    except StopAsyncIteration:
+                        break
+                    yield piece
+            finally:
+                await _InContext(pieces.aclose(), context)
+        except BaseException as e:
+            context.run(span.__exit__, type(e), e, e.__traceback__)
+            raise
+        context.run(span.__exit__, None, None, None)
+
+    async def __stream(self, messages, cfg, correlation_id, io_config, idempotency_key, tenant_id, message_log,
+                       failed_keys, deadline, include_result, span, telemetry_ctx, kwargs):
+        """The lifecycle of one stream, inside its span."""
         io_config = io_config or self._resolve_io_config(cfg, **kwargs)
         message_log = message_log if message_log is not None else []
         failed_keys = failed_keys if failed_keys is not None else []
@@ -495,9 +543,10 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             raise ValueError('tenant_id is required for LLM inference')
         common = dict(correlation_id=correlation_id, io_config=io_config,
                       tenant_id=tenant_id, message_log=message_log)
-        start, emitted = time.time(), 0
+        start, emitted, shown = time.time(), 0, []
         deadline = Deadline.coerce(deadline)
-        quota, dispatched, completed = None, False, False
+        quota, dispatched, used, payload = None, False, None, None
+        pieces, redacted = None, [0]
         note = lambda event, **f: self._log(message_log, correlation_id, 'WARN', event, **f)
         try:
             if self._draining:
@@ -509,25 +558,72 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 messages, self._resolve_param('context_budget', cfg, kwargs),
                 kwargs.get('reasoning_budget'), cfg, **common)
             max_out = int(self._resolve_param('max_output_tokens', cfg, kwargs))
+            model_id = self._resolve_param('model_id', cfg, kwargs)
             estimate = sum(self._estimate_tokens(m) for m in prepared) + max_out
             holdback = int(self._resolve_param('dlp_holdback_chars', cfg, kwargs))
             dlp_on = self._resolve_param('dlp_enabled', cfg, kwargs)
             async with self.__concurrency_permit(tenant_id, cfg, kwargs, deadline, note):
                 quota = (None if self._resolve_param('quota_authority', cfg, kwargs) == 'gateway'
                          else await self.__admit_quota(estimate, tenant_id, cfg, kwargs, deadline))
-                dispatched = True
-                raw_stream = self._dispatch_upstream_stream(
-                    messages=prepared,
-                    model_id=self._resolve_param('model_id', cfg, kwargs),
-                    temperature=self._resolve_param('temperature', cfg, kwargs),
-                    max_tokens=max_out, config=cfg, **common,
-                    **self.__extras(kwargs, 'model_id', 'temperature', 'max_tokens', 'config'))
-                async for chunk in self.__stream_with_dlp(raw_stream, holdback, dlp_on):
-                    if deadline and deadline.expired():
-                        raise DeadlineExceeded('request deadline exceeded mid-stream')
-                    emitted += len(chunk)
-                    yield chunk
-                completed = True
+                rules = self.__retry_rules(cfg, kwargs)
+
+                async def _open():
+                    """One attempt, up to the first piece that may be shown."""
+                    nonlocal dispatched, pieces, redacted
+                    dispatched, redacted = True, [0]
+                    pieces = self.__stream_with_dlp(self._dispatch_upstream_stream(
+                        messages=prepared, model_id=model_id,
+                        temperature=self._resolve_param('temperature', cfg, kwargs),
+                        max_tokens=max_out, config=cfg, **common,
+                        **self.__extras(kwargs, 'model_id', 'temperature', 'max_tokens', 'config')),
+                        holdback, dlp_on, redacted)
+                    try:
+                        return await self.__next_piece(pieces, deadline)
+                    except BaseException:
+                        await pieces.aclose()
+                        raise
+
+                piece = await self._resilience.call(_open, deadline=deadline, settle_success=False, **rules)
+                # The dependency answered. The trial of a half-open circuit is given back now, else every
+                # other call is refused for as long as this stream runs. Its end still gives the verdict.
+                self._resilience.breaker.release()
+                try:
+                    while isinstance(piece, str):
+                        if deadline and deadline.expired():
+                            raise DeadlineExceeded('request deadline exceeded mid-stream')
+                        emitted += len(piece)
+                        if include_result:
+                            shown.append(piece)
+                        yield piece
+                        piece = await self.__next_piece(pieces, deadline)
+                except BaseException as e:
+                    self._resilience.settle(e, rules['counts_for_circuit'])
+                    raise
+                finally:
+                    await pieces.aclose()
+                self._resilience.settle()
+            raw = piece
+            used = emitted // 4 + 1                      # an estimate, unless the adapter reports the tokens
+            metadata = (raw or {}).get('metadata') or {}
+            if 'refusal' in ((raw or {}).get('stop_reason'), metadata.get('stop_reason')):
+                used, payload = None, self.__refused(
+                    ModelRefusal(getattr(self, 'provider', 'model'), str(model_id), str(raw.get('text') or ''),
+                                 str(metadata.get('refusal_category') or '')), correlation_id, tenant_id)
+            elif raw is not None or include_result:
+                raw = dict(raw or {}, metadata=metadata)
+                if shown or not include_result:
+                    raw['text'] = ''.join(shown)
+                elif dlp_on:                             # nothing was streamed: the text of the closing result
+                    raw['text'], redacted[0] = self._redact_sensitive(str(raw.get('text') or ''))
+                schema = kwargs.get('response_schema') if include_result else None
+                payload = self.__as_payload(raw, prepared, schema, model_id, False, correlation_id, tenant_id, cfg)
+                if metadata.get('tokens_used') is not None or raw.get('usage'):
+                    used = payload['tokens_used']
+                if dlp_on:
+                    payload['dlp_redactions'] = redacted[0]
+                problems = self.__check_structured(payload, schema)
+                if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
+                    raise StructuredOutputInvalid('structured output does not match the schema: ' + '; '.join(problems[:3]))
         except DehydrationInterrupt:
             raise
         except asyncio.CancelledError:
@@ -535,16 +631,39 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             self._emit_metric('counter', 'e2a.cancellation.cleanup_total', 1, {'owner': 'llm_service'})
             raise
         except Exception as e:
-            key = idempotency_key or correlation_id
-            if key not in failed_keys:
-                failed_keys.append(key)
-            self._handle_error(e, messages, cfg, **common, failed_keys=failed_keys)
-            raise
+            if include_result and isinstance(e, ModelRefusal):
+                payload = self.__refused(e, correlation_id, tenant_id)
+            else:
+                key = idempotency_key or correlation_id
+                if key not in failed_keys:
+                    failed_keys.append(key)
+                self._handle_error(e, messages, cfg, **common, failed_keys=failed_keys)
+                raise
         finally:
             # runs on completion, failure, cancellation and aclose()
-            self.__settle_quota(quota, dispatched, used=(emitted // 4 + 1) if completed else None)
+            self.__settle_quota(quota, dispatched, used=used)
             self._log(message_log, correlation_id, 'INFO', 'llm_stream_complete',
-                      latency=round(time.time() - start, 3), chars_emitted=emitted)
+                      latency=round(time.time() - start, 3), chars_emitted=emitted,
+                      **({'status': payload['status'], 'stop_reason': payload.get('stop_reason'),
+                          'llm_tokens_used': payload['tokens_used']} if payload else {}))
+        if payload is None:                              # the adapter reported nothing about the call
+            span.set_attributes({'e2a.status': 'SUCCESS'})
+            return
+        span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
+        if include_result:
+            yield payload
+
+    async def __next_piece(self, pieces, deadline):
+        """The next text piece, the adapter's closing result (a dict), or None at the end."""
+        try:
+            async with asyncio.timeout(deadline.remaining() if deadline else None):
+                return await pieces.__anext__()
+        except StopAsyncIteration:
+            return None
+        except TimeoutError:
+            if deadline and deadline.expired():
+                raise DeadlineExceeded('request deadline exceeded mid-stream')
+            raise
 
     # ----------------------------------------------------------------
     # PROTECTED hooks — fully implemented; override only to specialise
@@ -701,6 +820,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         reported = (raw or {}).get('metadata', {}).get('tokens_used')
         if reported is not None:
             return int(reported)
+        if (raw or {}).get('usage'):             # v1.25.0: the token split without a total
+            return Usage.from_dict(raw['usage']).total_tokens
         return max(1, sum(self._estimate_tokens(m) for m in prepared)
                    + len(str((raw or {}).get('text', ''))) // 4)
 
@@ -900,25 +1021,83 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         if refund > 0:
             self._tpm_tokens = min(self._max_tpm, self._tpm_tokens + refund)
 
-    async def __stream_with_dlp(self, raw_stream, holdback, enabled):
+    def __retry_rules(self, cfg, kwargs) -> Dict[str, Any]:
+        """v1.5.1: model calls are retried (they have no side effect) when the failure is transient,
+        throttled or overloaded, honouring Retry-After within the deadline; throttling does not count
+        toward the circuit. The arguments of ResiliencePolicy.call()."""
+        retry_on = set(self._resolve_param('llm_retry_on', cfg, kwargs))
+        circuit_counts = set(self._resolve_param('circuit_counts', cfg, kwargs))
+        retry_after_cap = float(self._resolve_param('llm_retry_after_cap', cfg, kwargs))
+
+        def _retryable(e):
+            c = self._classify_error(e)
+            return c.kind in retry_on and (c.retry_after is None or c.retry_after <= retry_after_cap)
+
+        def _counts(e):
+            kind = self._classify_error(e).kind
+            if kind == 'throttled':
+                self.__throttled(cfg)              # v1.6.1 (P7 b): admit less, for a while
+            return kind in circuit_counts
+
+        return {'max_retries': int(self._resolve_param('llm_max_retries', cfg, kwargs)), 'retryable': _retryable,
+                'counts_for_circuit': _counts, 'delay_for': lambda e: self._classify_error(e).retry_after}
+
+    def __as_payload(self, raw, prepared, response_schema, model_id, cached_hit, correlation_id, tenant_id, cfg):
+        """The result of a finished call: the formatted answer plus what the provider reported."""
+        payload = self._format_and_validate_output(
+            raw, response_schema, model_id, cached_hit, correlation_id, tenant_id, cfg)
+        payload['tokens_used'] = self.__track_usage(prepared, raw)
+        # v1.5.1: the provider's metadata is kept (stop reason, request id, token split);
+        # the base's own fields win on a clash.
+        provider_meta = dict(raw.get('metadata') or {}) if isinstance(raw, dict) else {}
+        payload['metadata'] = {**provider_meta, 'model_id': model_id, 'tokens_used': payload['tokens_used']}
+        for field in ('stop_reason', 'usage', 'provider_request_id'):
+            value = raw.get(field) if isinstance(raw, dict) and field in raw else provider_meta.get(field)
+            if value is not None:
+                payload[field] = value
+        if payload.get('stop_reason') == 'max_tokens':
+            payload['truncated'] = True          # v1.6.0: the answer was cut by the token limit
+        return payload
+
+    @staticmethod
+    def __refused(refusal, correlation_id, tenant_id) -> Dict[str, Any]:
+        return {'status': 'REFUSED', 'correlation_id': correlation_id, 'tenant_id': tenant_id,
+                'refusal': refusal.as_dict(), 'text': '', 'physical_success': False, 'tokens_used': 0}
+
+    async def __stream_with_dlp(self, raw_stream, holdback, enabled, redacted):
         """Hold back the trailing `holdback` characters so a sensitive
         value split across chunks is complete in the buffer before any
         part of it is released. Best effort: a value longer than
         holdback can still leak its head — pair with
-        BaseGovernanceFramework._redact_output_fields for strict egress."""
-        if not enabled:
+        BaseGovernanceFramework._redact_output_fields for strict egress.
+        v1.25.0: a dict or a ModelResult is the adapter's closing result. It ends the stream and is
+        yielded last, as a dict. `redacted[0]` counts the redactions."""
+        buf, closing = '', None
+        try:
             async for chunk in raw_stream:
-                yield chunk
-            return
-        buf = ''
-        async for chunk in raw_stream:
-            buf, _ = self._redact_sensitive(buf + chunk)
-            if len(buf) > holdback:
-                out, buf = buf[:-holdback], buf[-holdback:]
-                yield out
-        buf, _ = self._redact_sensitive(buf)
-        if buf:
-            yield buf
+                if isinstance(chunk, (dict, ModelResult)):
+                    closing = chunk.to_raw() if isinstance(chunk, ModelResult) else chunk
+                    break
+                if not enabled:
+                    if chunk:
+                        yield chunk
+                    continue
+                buf, count = self._redact_sensitive(buf + chunk)
+                redacted[0] += count
+                if len(buf) > holdback:
+                    out, buf = buf[:-holdback], buf[-holdback:]
+                    if out:
+                        yield out
+        finally:
+            if hasattr(raw_stream, 'aclose'):
+                await raw_stream.aclose()
+        if enabled:
+            buf, count = self._redact_sensitive(buf)
+            redacted[0] += count
+            if buf:
+                yield buf
+        if closing is not None:
+            yield closing
 
     # ----------------------------------------------------------------
     # ABSTRACT — vendor wire transport only
@@ -938,4 +1117,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     def _dispatch_upstream_stream(self, messages, model_id, temperature, max_tokens,
                                   config, **kwargs) -> AsyncGenerator[str, None]:
         """Async generator yielding raw text chunks from the provider.
-        Implement as `async def ...` containing `yield`."""
+        Implement as `async def ...` containing `yield`. v1.25.0: it may yield, as its last
+        element, one ModelResult or its raw dict with stop_reason, tool_calls, usage and metadata
+        (the text may stay empty): that is what process_inference_stream(include_result=True)
+        reports, and what the cost and the quota are counted from."""

@@ -52,18 +52,18 @@ Firestore and Cosmos DB share one implementation of the ports, `e2a_adapters.cas
 
 ## Install
 
-Install the core and adapter source from the same verified E2A Git tag. For v1.24.0, the core package is 1.24.0 and the adapter package is 1.16.0. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
+Install the core and adapter source from the same verified E2A Git tag. For v1.25.0, the core package is 1.25.0 and the adapter package is 1.16.0. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
 
 ```bash
-pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0" \
-            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.24.0#subdirectory=adapters"
+pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0" \
+            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0#subdirectory=adapters"
 ```
 
 Poetry:
 
 ```toml
-"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.24.0" }
-"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.24.0", subdirectory = "adapters", extras = ["aws"] }
+"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.25.0" }
+"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.25.0", subdirectory = "adapters", extras = ["aws"] }
 ```
 
 ## DynamoDB

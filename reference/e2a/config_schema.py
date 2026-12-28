@@ -68,6 +68,7 @@ def _registered() -> Dict[str, str]:
 
 
 def keys() -> List[Dict[str, Any]]:
+    """Every key that E2A and its simulated model register, as entries of the schema document."""
     out = []
     for key, module in _registered().items():
         spec = E2A_CONFIG[key]
@@ -86,6 +87,7 @@ def keys() -> List[Dict[str, Any]]:
 
 
 def shipped_profiles() -> List[Dict[str, Any]]:
+    """The data of the profiles in E2A's own profiles folder."""
     folder = Path(_bindings.__file__).parent / 'profiles'
     return [json.loads(p.read_text(encoding='utf-8')) for p in sorted(folder.glob('*.json'))]
 
@@ -159,6 +161,7 @@ PRESETS = [
 
 
 def document() -> Dict[str, Any]:
+    """The whole schema document: keys, profile format, scopes, rules and presets. `export` writes it."""
     shipped = shipped_profiles()
     presets = copy.deepcopy(PRESETS)
     for p in presets:
@@ -239,6 +242,8 @@ def _config_problems(config: Dict[str, Any], where: str, placeholders: bool,
 
 
 def check_profile(profile: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The problems of a profile, each with path, rule, kind (error, warning or builder) and message. Empty when
+    there are none."""
     out = []
     for f in ('name',) + (() if profile.get('extends') else ('provider',)):
         if not profile.get(f):
@@ -267,6 +272,7 @@ def check_profile(profile: Dict[str, Any]) -> List[Dict[str, str]]:
 
 
 def check_config(config: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The problems of a config dict and its scopes, in the same form as check_profile()."""
     out = _config_problems({k: v for k, v in config.items() if k != 'scopes'}, '', placeholders=False)
     for label, overlay in (config.get('scopes') or {}).items():
         path = f'scopes.{label}'
@@ -286,6 +292,7 @@ def check_config(config: Dict[str, Any]) -> List[Dict[str, str]]:
 
 
 def check(kind: str, data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """check_profile() for kind 'profile', check_config() for any other kind."""
     return check_profile(data) if kind == 'profile' else check_config(data)
 
 

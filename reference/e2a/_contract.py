@@ -8,7 +8,16 @@ keyword signature) is refused when its class is defined.
 import inspect
 from typing import Any, Callable, Dict
 
+
+def optional_port(fn: Callable) -> Callable:
+    """Mark a public port method that an adapter may implement (v1.25.0). It has a safe default, so it
+    is not abstract, and overriding it is no R1 finding of e2a.conformance."""
+    fn.__e2a_optional_port__ = True
+    return fn
+
+
 def declares_ctx(fn: Callable) -> bool:
+    """Does this hook have a parameter named `ctx`, that is, the v1.2 signature?"""
     try:
         return 'ctx' in inspect.signature(fn).parameters
     except (TypeError, ValueError):

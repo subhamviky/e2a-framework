@@ -164,7 +164,7 @@
       "group": "LLM service",
       "env": "E2A_MODEL_PRICE_TABLE",
       "default": {},
-      "used_by": "v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok}} USD \u2014 sets cost_usd on results",
+      "used_by": "v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD \u2014 sets cost_usd on results; v1.25.0: a missing cache price is the input price",
       "registered_by": "e2a"
     },
     {
@@ -956,6 +956,15 @@
       "registered_by": "e2a"
     },
     {
+      "key": "rag_candidates",
+      "type": "integer",
+      "group": "RAG",
+      "env": "RAG_CANDIDATES",
+      "default": 20,
+      "used_by": "v1.25.0: BaseRAGPipeline.retrieve() \u2014 passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used",
+      "registered_by": "e2a"
+    },
+    {
       "key": "embedding_model",
       "type": "string",
       "group": "RAG",
@@ -1062,6 +1071,15 @@
       "env": "MCP_PROTOCOL_VERSION",
       "default": "2025-06-18",
       "used_by": "BaseMCPServer.serve()",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "mcp_client_protocol_version",
+      "type": "string",
+      "group": "Tools / MCP",
+      "env": "MCP_CLIENT_PROTOCOL_VERSION",
+      "default": null,
+      "used_by": "v1.25.0: provider MCP gateway tools \u2014 the revision the client speaks; unset: what client and server agree on",
       "registered_by": "e2a"
     },
     {
@@ -1743,6 +1761,7 @@
               "max_speculative_tokens",
               "faithfulness_threshold",
               "rag_top_k",
+              "rag_candidates",
               "embedding_model",
               "hybrid_alpha",
               "similarity_metric",
@@ -1755,6 +1774,7 @@
               "auth_token",
               "mcp_server_url",
               "mcp_protocol_version",
+              "mcp_client_protocol_version",
               "mcp_server_name",
               "tool_filter",
               "mcp_server_registry",

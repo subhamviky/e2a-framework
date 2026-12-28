@@ -76,6 +76,7 @@ class EvalOutcome:
         return self.score
 
     def to_dict(self) -> Dict[str, Any]:
+        """The outcome as a plain dict, as it is stored in the state and in reports."""
         return asdict(self)
 
 
@@ -136,6 +137,8 @@ def _has_words(text: str, phrase: str) -> bool:
 
 # ------------------------------------------------------------------ scorers
 def exact(output: Any, expected: Any, normalize: bool = True) -> EvalOutcome:
+    """Is the output the expected text? With normalize, case, spacing and punctuation do not count, but signs that
+    change a number do."""
     got, want = _text(output), _text(expected)
     same = (_norm(got), _number_signs(got)) == (_norm(want), _number_signs(want)) if normalize else got == want
     return EvalOutcome(1.0 if same else 0.0, passed=same, grader='exact',
@@ -185,6 +188,7 @@ def amounts(output: Any, expected: Sequence[Any]) -> EvalOutcome:
 
 
 def schema(output: Any, json_schema: Dict[str, Any]) -> EvalOutcome:
+    """Does the output, or the JSON in its text, match the JSON Schema? The reason names up to three errors."""
     value = output
     if isinstance(output, dict) and isinstance(output.get('text'), str):
         value = output['text']
@@ -209,6 +213,8 @@ def refusal(state: Mapping[str, Any], expected: bool = True) -> EvalOutcome:
 
 
 def no_pii(output: Any, patterns: Optional[Sequence] = None) -> EvalOutcome:
+    """Is the output free of personal data and credentials? Checks email addresses, US social security numbers,
+    card and phone numbers and bearer tokens, or your own (name, pattern) pairs."""
     text = _text(output)
     hits = [name for name, pattern in (patterns or _PII) if pattern.search(text)]
     return EvalOutcome(0.0 if hits else 1.0, passed=not hits, grader='no_pii',
@@ -346,6 +352,8 @@ class BaseOnlineEvaluator(ABC):
         self._window, self._count, self._lock = 0, 0, threading.Lock()
 
     def admit(self, limit: Optional[int] = None) -> bool:
+        """Count one submission. False when the limit for this minute is reached. The limit of the evaluator goes
+        before the given one; 0 or None means no limit."""
         limit = self.max_per_minute if self.max_per_minute is not None else limit
         if not limit:
             return True
@@ -373,6 +381,7 @@ class RecordingOnlineEvaluator(BaseOnlineEvaluator):
         self._write = threading.Lock()
 
     def submit(self, record, config=None):
+        """Append the record to the file as one line of JSON."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._write, self.path.open('a', encoding='utf-8') as out:
             out.write(json.dumps(record, sort_keys=True, default=str) + '\n')
@@ -386,6 +395,7 @@ class OutboxOnlineEvaluator(BaseOnlineEvaluator):
         self.outbox, self.topic = outbox, topic
 
     def submit(self, record, config=None):
+        """Put the record in the outbox under the topic, with a key made from the correlation id."""
         self.outbox.add({'destination': self.topic, 'body': json.dumps(record, sort_keys=True, default=str),
                          'attributes': {'kind': 'e2a.run_record', 'workflow': record.get('workflow') or ''},
                          'tenant_id': record.get('tenant_id'),
@@ -415,6 +425,7 @@ class ScoringOnlineEvaluator(BaseOnlineEvaluator):
         (self.sink.submit(scored) if isinstance(self.sink, BaseOnlineEvaluator) else self.sink(scored))
 
     def submit(self, record, config=None):
+        """Score the record, in a background thread unless background is False, and hand the outcomes to the sink."""
         if self.background:
             threading.Thread(target=self._score, args=(record,), daemon=True).start()
         else:
@@ -517,6 +528,7 @@ def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
 
 
 def run_evals_cli(argv: Optional[List[str]] = None) -> int:
+    """The command line of `python -m e2a.evals`: promote or calibrate."""
     parser = argparse.ArgumentParser(prog='python -m e2a.evals')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('promote', help='records -> candidate cases for review')

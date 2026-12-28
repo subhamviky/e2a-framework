@@ -29,7 +29,7 @@ from .core import ClaimStatus, PhysicalOutcome
 
 __all__ = ['FakeClock', 'check_idempotency_store', 'check_idempotency_tenants', 'check_transactional_store', 'check_lease',
            'check_checkpoint_store', 'check_checkpoint_repeat', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
-           'check_transactional_outbox', 'check_conversation_store', 'check_all']
+           'check_transactional_outbox', 'check_conversation_store', 'check_vector_index', 'check_all']
 
 VALUE = {'amount': '100.25', 'count': 3, 'ratio': 0.5, 'ok': True, 'none': None,
          'nested': {'items': ['a', 'b'], 'unicode': 'Zürich €'}}
@@ -45,6 +45,7 @@ class FakeClock:
         return self.now
 
     def advance(self, seconds: float) -> None:
+        """Move the clock forward by this many seconds."""
         self.now += seconds
 
 
@@ -736,8 +737,91 @@ def check_transactional_outbox(make: Callable[[], tuple], race: int = 8) -> List
     return r.passed
 
 
+def check_vector_index(make: Callable[[], object], dimensions: int = 3, race: int = 8) -> List[str]:
+    """v1.25.0: BaseVectorIndex, and each optional ability that the index declares: filter (E2A-065),
+    change numbers (E2A-064), stored description (EMP-039). make() returns an empty index that is
+    searchable at once after a write; use a fake or an emulator for one that is not. Chunks have the
+    shape {'text', 'metadata': {'chunk_id', 'doc_id', ...}} and vectors of `dimensions` (at least 2)."""
+    from .rag import SearchFilter, chunk_field
+    r, index = _Run('vector index'), make()
+
+    def vector(near: float) -> List[float]:                 # near 1: the direction of the query
+        return [near, 1.0 - near] + [0.0] * (dimensions - 2)
+
+    def chunk(doc, text='terms', **fields):
+        return {'text': text, 'metadata': {'chunk_id': f'{doc}#0', 'doc_id': doc, **fields}}
+
+    def found(space, top_k=10, **kwargs):
+        return [chunk_field(h, 'doc_id') for h in index.search(space, 'terms', vector(1.0), top_k, **kwargs)]
+
+    space, other = _key('rag'), _key('rag')
+    index.upsert(space, [chunk('a'), chunk('b')], [vector(0.9), vector(0.6)])
+    index.upsert(space, [chunk('a')], [vector(0.9)])
+    r.check('a repeated upsert adds nothing, the nearest passage comes first', found(space) == ['a', 'b'], str(found(space)))
+    r.check('another namespace finds nothing', found(other) == [])
+    index.delete(space, 'a')
+    r.check('a deleted document is not found', found(space) == ['b'])
+
+    if index.supports_filter:
+        space = _key('rag')
+        names = ['near1', 'near2', 'near3', 'hr', 'it']
+        index.upsert(space, [chunk(n, department={'hr': 'hr', 'it': 'it'}.get(n, 'sales')) for n in names],
+                     [vector(v) for v in (0.99, 0.98, 0.97, 0.6, 0.5)])
+        index.upsert(other, [chunk('foreign', department='hr')], [vector(1.0)])
+        only = lambda **f: found(space, filter=SearchFilter.of(f))
+        r.check('a filter is part of the search: a match beyond top_k is found',
+                found(space, 1, filter=SearchFilter.of({'department': 'hr'})) == ['hr'])
+        r.check('a filter stays inside the namespace', only(department='hr') == ['hr'])
+        r.check('one of several values', only(department=['hr', 'it']) == ['hr', 'it'])
+        r.check('a filter that nothing matches finds nothing', only(department='legal') == [])
+        r.check('every condition must hold', only(department='hr', doc_id='it') == [])
+        r.check('a value is data, not query text', only(department="x' or '1'='1") == [])
+
+    if index.supports_change_numbers:
+        space = _key('rag')
+
+        def change(number, text=None, doc='c'):
+            return index.apply_change(space, doc, number, None if text is None else [chunk(doc, text)],
+                                      None if text is None else [vector(0.9)])
+
+        def texts():
+            return [h['text'] for h in index.search(space, 'terms', vector(1.0), 10)]
+        r.check('a newer change is applied', change(1, 'terms v1') is True and change(2, 'terms v2') is True)
+        r.check('an older change is ignored', change(1, 'terms v1') is False and texts() == ['terms v2'])
+        r.check('the same change again is harmless', change(2, 'terms v2') is True and texts() == ['terms v2'])
+        index.apply_change(space, 'c', 3, [chunk('c', 'terms v3'), {'text': 'terms v3 b', 'metadata': {
+            'chunk_id': 'c#1', 'doc_id': 'c'}}], [vector(0.9), vector(0.8)])
+        r.check('a change replaces the whole document', change(4, 'terms v4') is True and texts() == ['terms v4'])
+        r.check('an older deletion is ignored', change(3) is False and texts() == ['terms v4'])
+        r.check('a deletion with the current number is applied', change(4) is True and texts() == [])
+        r.check('a late upsert does not bring a deleted document back',
+                change(3, 'terms v3') is False and change(4, 'terms v4') is False and texts() == [])
+        r.check('a deletion again is harmless', change(4) is True)
+        r.check('a newer upsert after a deletion is applied', change(5, 'terms v5') is True and texts() == ['terms v5'])
+        change(7, doc='never seen')
+        r.check('a deletion of an unknown document is remembered', change(6, 'terms', 'never seen') is False)
+        if race >= 2:
+            _race(race, lambda i: change(100 + i, f'terms {100 + i}', 'raced'))
+            left = [t for t in texts() if t != 'terms v5']
+            r.check(f'{race} concurrent changes: the highest number stays', left == [f'terms {99 + race}'], str(left))
+
+    if index.description_scope:
+        index, space = make(), _key('rag')
+        r.check('a new index is empty and has no description',
+                index.is_empty(space) is True and index.read_description(space) is None)
+        first = {'embedding_model': 'm1', 'dimensions': dimensions}
+        index.write_description(first, space)
+        index.write_description({'embedding_model': 'm2', 'dimensions': dimensions}, space)
+        r.check('the first description stays', index.read_description(space) == first)
+        index.upsert(space, [chunk('a')], [vector(0.9)])
+        r.check('a filled index is not empty', index.is_empty(space) is False)
+        r.check('the description is not a passage', found(space) == ['a'])
+    return r.passed
+
+
 def check_all(idempotency=None, transactional=None, lease=None, checkpoint=None, llm_service=None,
-              message_broker=None, outbox=None, transactional_outbox=None, conversation=None) -> dict:
+              message_broker=None, outbox=None, transactional_outbox=None, conversation=None,
+              vector_index=None) -> dict:
     """Run the suites for the factories given; returns {port: [passed scenario names]}."""
     out = {}
     for name, fn, make in (('idempotency', check_idempotency_store, idempotency),
@@ -747,6 +831,7 @@ def check_all(idempotency=None, transactional=None, lease=None, checkpoint=None,
                            ('message_broker', check_message_broker, message_broker),
                            ('outbox', check_outbox_store, outbox),
                            ('conversation', check_conversation_store, conversation),
+                           ('vector_index', check_vector_index, vector_index),
                            ('transactional_outbox', check_transactional_outbox, transactional_outbox)):
         if make is not None:
             out[name] = fn(make)

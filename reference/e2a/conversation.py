@@ -14,18 +14,22 @@ class ConversationConflict(Exception):
 
 @dataclass(frozen=True)
 class EvidenceRef:
+    """A pointer to the version of a source that a message relies on. It holds no content."""
     source_id: str
     version: str
 
 
 @dataclass(frozen=True)
 class WorkflowRef:
+    """A pointer to a workflow and the status it had when the message was written. Not a proof of its present
+    state."""
     workflow_id: str
     status: str
 
 
 @dataclass(frozen=True)
 class ConversationMessage:
+    """One message of a conversation, with a stable id and references to its evidence and workflow."""
     message_id: str
     text: str
     evidence: tuple[EvidenceRef, ...] = ()
@@ -34,16 +38,28 @@ class ConversationMessage:
 
 @dataclass(frozen=True)
 class Conversation:
+    """A snapshot of the history: its messages and the version to use for the next append."""
     version: int = 0
     messages: tuple[ConversationMessage, ...] = ()
 
 
 class ConversationStore(Protocol):
-    def create(self, identity: Identity, conversation_id: str, *, participants: frozenset[str]) -> Conversation: ...
-    def load(self, identity: Identity, conversation_id: str) -> Conversation: ...
+    """Port: conversation histories, each for its participants only. Test an adapter with
+    e2a.port_contract.check_conversation_store."""
+
+    def create(self, identity: Identity, conversation_id: str, *, participants: frozenset[str]) -> Conversation:
+        """Start an empty history. The caller becomes its owner and must be one of the participants."""
+        ...
+    def load(self, identity: Identity, conversation_id: str) -> Conversation:
+        """The current history. PermissionError when it does not exist or the caller is no participant."""
+        ...
     def compare_and_append(self, identity: Identity, conversation_id: str, expected_version: int,
-                           message: ConversationMessage) -> Conversation: ...
-    def delete(self, identity: Identity, conversation_id: str, expected_version: int) -> None: ...
+                           message: ConversationMessage) -> Conversation:
+        """Append a message if the history still has the expected version, else raise ConversationConflict."""
+        ...
+    def delete(self, identity: Identity, conversation_id: str, expected_version: int) -> None:
+        """Delete the history. Only its owner may do so, and only with the current version."""
+        ...
 
 
 def _id(value):
@@ -67,10 +83,12 @@ class InMemoryConversationStore:
             del self._records[key]
 
     def purge_expired(self):
+        """Remove every history whose retention time has passed. Call it on a timer when the store is idle."""
         with self._lock:
             self._purge()
 
     def create(self, identity, conversation_id, *, participants):
+        """Start an empty history that expires after the retention time. ConversationConflict when the id exists."""
         tenant, actor = _principal(identity)
         key = tenant, _id(conversation_id)
         if not isinstance(participants, (set, frozenset)):
@@ -96,10 +114,14 @@ class InMemoryConversationStore:
         return key, record
 
     def load(self, identity, conversation_id):
+        """The current history. PermissionError when it does not exist, has expired, or the caller is no
+        participant."""
         with self._lock:
             return self._access(identity, conversation_id)[1][3]
 
     def compare_and_append(self, identity, conversation_id, expected_version, message):
+        """Append the redacted message if the version is still the expected one and the message id is new, else
+        raise ConversationConflict."""
         if type(message) is not ConversationMessage or type(message.text) is not str:
             raise ValueError('invalid message')
         _id(message.message_id)
@@ -131,6 +153,7 @@ class InMemoryConversationStore:
             return updated
 
     def delete(self, identity, conversation_id, expected_version):
+        """Delete the history. Only its owner may do so, and only with the current version."""
         with self._lock:
             key, (_, owner, _, history) = self._access(identity, conversation_id)
             if identity.subject != owner:

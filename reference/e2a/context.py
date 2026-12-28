@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .config import E2A_CONFIG, resolve_config
 from .core import Deadline, PhysicalOutcome
+from .observability import open_span
 from .resilience import run_sync, _await_bridge, _on_bridge
 from .stages import ToolRefusal
 
@@ -76,6 +77,7 @@ class RequestContext:
         return replace(self, **changes)
 
     def setting(self, key: str, default: Any = _UNSET) -> Any:
+        """A setting of this request, as resolved at its start. Without a default, an unknown key raises KeyError."""
         if key in self.settings:
             return self.settings[key]
         if default is not _UNSET:
@@ -83,6 +85,7 @@ class RequestContext:
         raise KeyError(f"'{key}' is not a setting of this request")
 
     def expired(self) -> bool:
+        """Has the deadline of the request passed? False without a deadline."""
         return bool(self.deadline and self.deadline.expired())
 
 
@@ -96,17 +99,21 @@ class MessageLog:
         self.correlation_id, self.source = correlation_id, source
 
     def add(self, level: str, event: str, **fields) -> None:
+        """Append one entry with time, correlation id, level, event and the given fields."""
         import time
         self.entries.append({'timestamp': time.time(), 'correlation_id': self.correlation_id,
                              'level': level, 'event': event, 'class': self.source, **fields})
 
     def info(self, event: str, **fields) -> None:
+        """Append an entry with level INFO."""
         self.add('INFO', event, **fields)
 
     def warn(self, event: str, **fields) -> None:
+        """Append an entry with level WARN."""
         self.add('WARN', event, **fields)
 
     def error(self, event: str, **fields) -> None:
+        """Append an entry with level ERROR. record_telemetry() counts it as an error."""
         self.add('ERROR', event, **fields)
 
     def __iter__(self):
@@ -124,6 +131,7 @@ class FailedKeys:
         self.keys: List[str] = keys if keys is not None else []
 
     def add(self, key: str) -> None:
+        """Add the key, unless it is already in the list."""
         if key not in self.keys:
             self.keys.append(key)
 
@@ -187,19 +195,27 @@ class _Access:
     def _attempt(self, name, payload):
         started = time.time()
         result = {}
-        try:
-            yield result
-        except ToolDenied:
-            self._record(name, payload, 'DENIED', 'DENIED', started)
-            raise
-        except asyncio.CancelledError:
-            self._record(name, payload, 'UNKNOWN' if self.material else 'NOT_COMMITTED', 'CANCELLED', started)
-            raise
-        except Exception as error:
-            self._record(name, payload, 'ERROR', type(error).__name__, started)
-            raise
-        self.outcomes.append(PhysicalOutcome(result['outcome']))
-        self._record(name, payload, PhysicalOutcome(result['outcome']).value, str(result.get('status', '')), started)
+        with open_span(self._config.get('observability_engine'), 'tool', f'execute_tool {name}', {
+                'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': name,
+                'e2a.tool.access': 'modify' if self.material else 'read', 'e2a.tenant_id': self._ctx.tenant_id,
+                'e2a.correlation_id': self._ctx.correlation_id}) as span:
+            try:
+                yield result, span
+            except ToolDenied:
+                self._record(name, payload, 'DENIED', 'DENIED', started)
+                raise
+            except asyncio.CancelledError:
+                self._record(name, payload, 'UNKNOWN' if self.material else 'NOT_COMMITTED', 'CANCELLED', started)
+                raise
+            except Exception as error:
+                self._record(name, payload, 'ERROR', type(error).__name__, started)
+                raise
+            outcome, status = PhysicalOutcome(result['outcome']), str(result.get('status', ''))
+            self.outcomes.append(outcome)
+            self._record(name, payload, outcome.value, status, started)
+            span.set_attributes({'e2a.outcome': outcome.value, 'e2a.status': status or None})
+            if result.get('physical_success') is False or outcome is PhysicalOutcome.UNKNOWN:
+                span.record_error(status or outcome.value, str(result['error']) if result.get('error') else None)
 
     def _prepare_call(self, name, payload):
         if name not in self._tools:
@@ -222,7 +238,7 @@ class _Access:
         return tool, timeout
 
     @contextmanager
-    def _transport(self, name, result):
+    def _transport(self, name, result, span):
         try:
             yield
         except (PermissionError, ValueError, KeyError):
@@ -230,6 +246,7 @@ class _Access:
         except Exception as error:
             outcome = PhysicalOutcome.UNKNOWN if self.material else PhysicalOutcome.NOT_COMMITTED
             result.update(status='ERROR', physical_success=False, outcome=outcome, error=str(error))
+            span.record_error(type(error).__name__, str(error))
         if self.material:
             result['outcome'] = PhysicalOutcome(result.get('outcome') or (
                 PhysicalOutcome.COMMITTED if result.get('physical_success') else PhysicalOutcome.NOT_COMMITTED))
@@ -241,11 +258,11 @@ class _Access:
     def _call(self, name, payload, **kwargs):
         if self._authorize is not None:
             payload = deepcopy(dict(payload))
-        with self._attempt(name, payload) as result:
+        with self._attempt(name, payload) as (result, span):
             tool, timeout = self._prepare_call(name, payload)
             if _on_bridge():
                 raise RuntimeError('use await access.acall on the bridge loop')
-            with self._transport(name, result):
+            with self._transport(name, result, span):
                 result.update(run_sync(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
                                        timeout=timeout))
             return result
@@ -253,9 +270,9 @@ class _Access:
     async def _acall(self, name, payload, **kwargs):
         if self._authorize is not None:
             payload = deepcopy(dict(payload))
-        with self._attempt(name, payload) as result:
+        with self._attempt(name, payload) as (result, span):
             tool, timeout = self._prepare_call(name, payload)
-            with self._transport(name, result):
+            with self._transport(name, result, span):
                 result.update(await _await_bridge(tool.execute(dict(payload), self._config, ctx=self._ctx, **kwargs),
                                                   timeout))
             return result
@@ -281,9 +298,12 @@ class ReadAccess(_Access):
         return child
 
     def call(self, name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """Call a read-only tool and wait for its result. It may be retried. From code that runs on an event loop,
+        use acall()."""
         return self._call(name, payload, safe_to_retry=True)
 
     async def acall(self, name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """The same as call(), for async code."""
         return await self._acall(name, payload, safe_to_retry=True)
 
 
@@ -302,10 +322,13 @@ class ModifyAccess(_Access):
         return kinds.pop() if len(kinds) == 1 else PhysicalOutcome.UNKNOWN if kinds else None
 
     def call(self, name: str, payload: Mapping[str, Any], idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        """Call a tool with a material effect and return its typed outcome. The key is the request's, unless a
+        narrower one is given. After the deadline nothing is sent, and the outcome is NOT_COMMITTED."""
         key, refusal = self._material_key(name, idempotency_key)
         return refusal or self._call(name, payload, idempotency_key=key)
 
     async def acall(self, name: str, payload: Mapping[str, Any], idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        """The same as call(), for async code."""
         key, refusal = self._material_key(name, idempotency_key)
         return refusal or await self._acall(name, payload, idempotency_key=key)
 

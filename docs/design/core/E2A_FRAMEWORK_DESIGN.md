@@ -495,7 +495,7 @@ An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [t
 | `reference/e2a/` (v1.2) | The `e2a` package, one module per contract area: `core` (exceptions, `Deadline`, outcomes), `config` (`E2A_CONFIG`, `resolve_config`), `resilience`, `observability`, `governance`, `stages`, `validation`, `llm`, `context`, `agents`, `workflows`, `rag`, `tools`, `ports` (stores, locks, `BaseCheckpointStore`, sweeper, reconciler), `pipeline`, `infra`, `conformance`. Imports between modules are explicit; each public name has one home. |
 | `reference/e2a_base.py` | Compatibility module since v1.2: re-exports every name it defined in v1.1.x (the same objects). Until v1.1: the scaffold. Exceptions and concurrency value types; configuration registry; resilience primitives; `_PropagationMixin`; foundation classes (observability, governance, validation); `BaseLLMAgentService`; `BaseAgent`, `BaseWorkflow`, `LLMOnlyAgent`; `BaseRAGPipeline`, `BaseIndexingPipeline`; `BaseToolService`, `RestToolService`, `MCPToolService`, `BaseMCPServer`, tool routing; `BasePromptRegistry`, `BaseMemoryManager`, `BaseSchemaTransformer`, `BaseWebhookDispatcher`; store and lock ports; `BaseOutboxSweeper`, `BaseReconciliationService`; `BasePipeline`; `BaseInfraProvisioner`, `GCPInfraProvisioner`. "Import and subclass. Never modify." |
 | `reference/multimodal_orchestrator.py` | Reference `MultiAgentOrchestratorWorkflow` (E2A Route) with `RAGAgent`, `APIToolAgent`, `MCPToolAgent`, `GenericLLMOnlyAgent`, `FallbackAgent`, `ModalityPreprocessor`, `OrchestratorState`. Lives in `src/workflows/`. |
-| `reference/e2a_inmemory_adapters.py` | Test doubles: `InMemoryIdempotencyStore`, `InMemoryTransactionalStore`, `InMemoryCacheStore`, `InMemoryLease`. |
+| `reference/e2a_inmemory_adapters.py` | Test doubles: `InMemoryIdempotencyStore`, `InMemoryTransactionalStore`, `InMemoryCacheStore`, `InMemoryLease`, `InMemoryVectorIndex` (v1.25.0). |
 | `src/…` (project) | Concrete workflows, agents, pipelines, tool services, inference binding, engines, store adapters, `settings.py` (project config keys). |
 
 ### 7.2 Class catalogue
@@ -725,7 +725,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | Member | Kind | Signature → returns | Contract |
 |---|---|---|---|
 | `process_inference` | entry (async) | `(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, deadline=None, **kw) → dict` | Fixed lifecycle: draining check → deadline check → sanitise → semantic cache → context budget → KV handle → tool schemas → permits → quota → upstream (circuit, `min(llm_max_latency, deadline)`) → format → usage → DLP → settle quota → store cache. Returns the payload in Table 12. Kwargs `model_id`, `temperature`, `tools`, `stop_sequences`, `response_schema`, `reasoning_budget`, `bypass_cache`, `max_output_tokens` take precedence. |
-| `process_inference_stream` | entry (async gen) | same signature → `AsyncGenerator[str]` | Same admission; permit held for the stream; yields DLP-screened chunks; deadline checked per chunk; failure recorded then re-raised; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
+| `process_inference_stream` | entry (async gen) | same signature plus `include_result=False` → `AsyncGenerator[str]`, with the option one result dict at the end (v1.25.0) | Same admission; permit held for the stream; retried by the unary rules until the first piece is shown, never after; yields DLP-screened chunks; the deadline bounds the wait for each piece; the circuit breaker counts the end of the stream, and gives a half-open trial back at the first piece; failure recorded then re-raised; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
 | `drain` | public (async) | `(timeout=None, config=None) → bool` | Flip readiness, reject new work, wait ≤ `drain_timeout_seconds` for in-flight. |
 | `ready`, `inflight` | property | `→ bool`, `→ int` | Readiness signal; current permit holders. |
 | `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. |
@@ -762,7 +762,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `retrieve` | entry | `(query, config=None, tenant_id=None, **kw) → List[dict]` | Embed → `_search_index(query_text, query_vector, …)` (hybrid) → `_rerank()`. |
+| `retrieve` | entry | `(query, config=None, tenant_id=None, filter=None, **kw) → List[dict]` | Embed → `_search_index(query_text, query_vector, …)` (hybrid) → `_rerank()`. v1.25.0: `filter` is part of the search or refused (`FilterNotSupported`); an unknown argument is a `TypeError`; a bound reranker gets `rag_candidates` passages. |
 | `_search_index` | hook | `(query_text, query_vector, config, tenant_id, **kw)` | Hybrid BM25 + vector in namespace `{tenant_index_prefix}_{tenant_id}`; kwargs `top_k`, `hybrid_alpha`. |
 | `_rerank` | hook | `(results, config, **kw)` | kwargs `rerank_top_n`. |
 | `_evaluate_answer` | hook | `(answer, config, **kw) → float` | Groundedness / faithfulness score; used by `RAGAgent._evaluate_output()`. |
@@ -774,14 +774,23 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `ingest` | entry | `(documents, config, correlation_id, io_config, idempotency_key, tenant_id, message_log, failed_keys, **kw) → dict` | `tenant_id` required. Per document: commit gate → `delete` or chunk → embed (count must match) → write. One failure appends the doc id and never blocks the batch. Returns `{indexed, deleted, failed_keys, …}`. |
+| `ingest` | entry | `(documents, config, correlation_id, io_config, idempotency_key, tenant_id, message_log, failed_keys, **kw) → dict` | `tenant_id` required. Per document: commit gate → `delete` or chunk → embed (count must match) → write. One failure appends the doc id and never blocks the batch. A document with a `change_number` (v1.25.0) goes through `_apply_change`; an older event is ignored. Returns `{indexed, deleted, failed_keys, ignored_keys, …}`. |
 | `_chunk_documents` | hook | `(document, config, **kw) → [{text, metadata}]` | kwargs `chunk_size`, `chunk_overlap`. |
 | `_embed_documents` | hook | `(texts, config, **kw) → List[List[float]]` | Must use the retrieval-side `embedding_model`. |
 | `_write_index` | hook | `(chunks, vectors, config, tenant_id, **kw)` | Idempotent on chunk id (CDC is at-least-once). |
 | `_delete_from_index` | hook | `(doc_id, config, tenant_id, **kw)` | Remove all chunks of the doc in the tenant namespace. |
+| `_apply_change` | default (v1.25.0) | `(doc_id, change_number, chunks, vectors, config, tenant_id, **kw) → bool` | Replace or delete (chunks `None`) a numbered document through `vector_index.apply_change()`; `False` when the event is older. |
 | `_handle_error` | hook | `(error, document, config, **kw)` | — |
 
 **v1.2 — RAG ports and a façade.** `BaseEmbeddingModel` (`model_id`, `embed_documents`, `embed_query`) and `BaseVectorIndex` (`upsert`, `delete`, `search`). With `embedding_model` / `vector_index` set, `_embed_query`, `_search_index`, `_embed_documents`, `_write_index` and `_delete_from_index` have working defaults (namespace `f'{namespace_prefix}_{tenant}'`) and are no longer abstract. `BaseRAGPipeline.evaluate_answer(answer, retrieved)` is public and delegates to `_evaluate_answer`. `RAGPipeline(indexing, retrieval)` offers `ingest` / `retrieve` / `evaluate_answer` over the two pipelines and refuses different embedding models. `retrieve(…, ctx=…)` and `ingest(…, ctx=…)` take the tenant from the context and refuse a different `tenant_id`.
+
+**v1.25.0 — optional abilities of an index.** `BaseVectorIndex` has three, each declared by a class attribute and tested by `e2a.port_contract.check_vector_index`; an index without them works as before.
+
+| Attribute | Methods | Rule |
+|---|---|---|
+| `supports_filter` | `search(…, filter)` with a `SearchFilter` | Part of the search, together with the namespace; never applied to a list that was already cut. The class that defines the search declares it; an inherited promise does not count. |
+| `supports_change_numbers` | `apply_change(namespace, doc_id, change_number, chunks, vectors)` | The number comes from the source system. Compare and write in one atomic step for each document; a deletion leaves a marker; an equal number is a replay. |
+| `description_scope` (`'index'` or `'namespace'`) | `read_description`, `write_description`, `is_empty` | The embedding model that filled the index. Another one is refused; a filled index without an entry gives a warning. |
 
 ### 8.6 Integration tier
 
@@ -866,6 +875,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 |---|---|---|---|
 | `record_telemetry` | entry | `(message_log, correlation_id, config=None, **kw)` | Enrich entries (`correlation_id`, `tenant_id`, `host_epoch_ms`, `framework_version`); derive `total_tokens`, `error_count`; call the three hooks; on failure log locally. Never raises. |
 | `__extract_metrics` | template | `(enriched_logs) → dict` | Count each model call's tokens once (the model service's `llm_tokens_used` or the agent's `tokens_used`, v1.24.0) and the `ERROR`s. |
+| `span` | default (v1.25.0) | `(kind, name, attributes=None) → context manager of SpanHandle` | Opened by core around an agent run, a model call and a tool call; nested through the current context; does nothing by default; an engine that fails here never breaks a request. Errors arrive only through `record_error`, as raw text to be masked. |
 | `_ship_logs` / `_emit_metrics` / `_export_traces` | hook | `(…, config, **kw)` | Sink, metrics backend, trace export (forward W3C `traceparent`). |
 | `_emit_counter` / `_emit_histogram` / `_emit_gauge` | default | `(name, value, dimensions, config, **kw)` | Typed OTel-style emitters; no-op by default. |
 
@@ -921,7 +931,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | Class | Members | Contract |
 |---|---|---|
 | `RetryBudget` | `deposit()`, `withdraw() → bool`, `balance` | Each first attempt earns `ratio` tokens (capped at `cap`, starts at half); each retry spends one — retry amplification ≈ `ratio` of traffic. |
-| `CircuitBreaker` | `state`, `allow()`, `record_success()`, `record_failure()` | Closed → open after `failure_threshold` consecutive failures → half-open after `reset_seconds` with exactly one probe. |
+| `CircuitBreaker` | `state`, `allow()`, `record_success()`, `record_failure()`, `release()` (v1.25.0: a probe that ended without a verdict) | Closed → open after `failure_threshold` consecutive failures → half-open after `reset_seconds` with exactly one probe. |
 | `Bulkhead` | `slot(timeout)` (async ctx), `waiting` | In-flight cap with bounded wait; `BulkheadFullError` on timeout. |
 | `ResiliencePolicy` | `call(fn, *, deadline, max_retries=0, idempotent=False, retryable=None)`, `stats` | Deadline check → bulkhead → budget deposit → loop: circuit `allow()` else `CircuitOpenError`; call; success resets circuit; failure (non-deterministic, non-structural) counts; retry only if allowed (Figure 27) and the budget pays; full-jitter backoff never beyond the deadline. |
 
@@ -1417,7 +1427,7 @@ Hub design note EV-01. Evaluation had three separate shapes before v1.9.0: a flo
 | `EvalOutcome` (`e2a.evals`) | `score`, `passed`, `threshold`, `reason`, `grader`, `evidence`. `_evaluate_output` may return one or a float, as before. `BaseAgent.run()` records it in `state['eval_outcome']` and as an `evaluation` event in the message log (`eval.score`, `eval.threshold`, `eval.grader`, `eval.fallback`); `state['evaluation']` still says `ACCEPTED` or `FALLBACK` |
 | The run's trajectory | `ReadAccess` and `ModifyAccess` record each tool call (name, read or modify, scalar arguments, payload hash, outcome, status, latency; a denied call too); each agent adds its own entry. `state['trajectory']`, excluded from the request fingerprint |
 | Scorers | `exact`, `contains`, `amounts` (v1.24.0), `schema`, `refusal`, `no_pii`, `grounded` (through `evaluate_answer`), `trajectory`; `score_case(state, expect)` runs the checks a case declares (lowest score wins; an empty `expect` fails) |
-| `ProjectReleaseGate` | A case with `expect` is scored by the default `_score_case` / `_probe` after the project's one hook, `_run_case(case)`; a case without `expect` still fails (fail-closed). `eval_trials` runs each case several times (mean, minimum, standard deviation, pass@k). `evidence['run']` labels the evidence `wiring`, `quality` or `live`, with the profile and model |
+| `ProjectReleaseGate` | A case with `expect` is scored by the default `_score_case` / `_probe` after the project's one hook, `_run_case(case)`; a case without `expect` still fails (fail-closed). `eval_trials` runs each case several times (mean, minimum, standard deviation, pass@k). A case marked `critical` must pass in every trial, whatever the average is (v1.25.0); `evidence['failed_cases']` lists what did not pass. `evidence['run']` labels the evidence `wiring`, `quality` or `live`, with the profile and model |
 | `BaseOnlineEvaluator` | The online-evaluation port (backlog B-2). After the claim is settled, `BaseWorkflow.execute()` submits a redacted record of the run when `config['online_evaluator']` is bound: sampled (`online_eval_sample_rate`), budgeted (`online_eval_max_per_minute`), never for a replay, a pause or an interrupted run; a failing evaluator is logged, never raised. `RecordingOnlineEvaluator`, `OutboxOnlineEvaluator`, `ScoringOnlineEvaluator` |
 | `calibration_report` | A scorer or judge against human labels: agreement, Cohen's kappa, correlation, suggested threshold |
 | `promote_candidates`, `python -m e2a.evals promote` | Low-score, fallback, refusal and failed records become redacted candidate cases with provenance and an empty `expect`, for review |
@@ -1733,7 +1743,7 @@ This appendix lists the cross-cutting challenges E2A handles, so that a service'
 | A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN`; `BaseReconciliationService.reconcile` | §9.9, §10.2 | `smoke_test_concurrency` |
 | A13 | A spoofed tenant or caller | `ClaimMapIdentityResolver`, `require_roles`, `IdentityRefused` | `e2a/identity.py` (v1.7.0, v1.8.0) | `test_v170`, `test_v180` |
 | A14 | Secrets in code or configuration | The literal-secret rule; `BaseCredentialProvider`; `scan_secrets` | §11.3; `e2a/release.py` | `test_v170`, `test_release_gate` |
-| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference`; cost on every `ModelResult` | §8.8, §11.4, Appendix B | `test_v161` |
+| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference / span`; cost on every `ModelResult` | §8.8, §11.4, Appendix B | `test_v161`, `test_v1250` |
 | A16 | Code that bypasses the governed path | Public entry points only (`run`, `execute`); `e2a.conformance.check_paths` | §4, §8.18 | `test_conformance` |
 | A17 | Vendor lock-in | Ports; profiles and bindings (`e2a.bindings`); one contract per port | §5; `e2a/bindings.py` (v1.6.0) | `test_neutrality`, `test_port_contract` |
 

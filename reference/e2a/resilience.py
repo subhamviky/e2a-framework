@@ -109,10 +109,12 @@ class RetryBudget:
         self._lock = threading.Lock()
 
     def deposit(self) -> None:
+        """Earn the share of one first attempt."""
         with self._lock:
             self._tokens = min(self._cap, self._tokens + self._ratio)
 
     def withdraw(self) -> bool:
+        """Pay for one retry. False when the budget is empty."""
         with self._lock:
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
@@ -121,6 +123,7 @@ class RetryBudget:
 
     @property
     def balance(self) -> float:
+        """The tokens left for retries."""
         return self._tokens
 
 
@@ -135,12 +138,14 @@ class CircuitBreaker:
 
     @property
     def state(self) -> str:
+        """'closed', 'open', or 'half_open' when the reset time has passed."""
         with self._lock:
             if self._opened_at is None:
                 return 'closed'
             return 'half_open' if self._clock() - self._opened_at >= self._reset else 'open'
 
     def allow(self) -> bool:
+        """May a call go out now? While the circuit is half open, only one call may, as a probe."""
         with self._lock:
             if self._opened_at is None:
                 return True
@@ -150,10 +155,18 @@ class CircuitBreaker:
             return False
 
     def record_success(self) -> None:
+        """The call worked: close the circuit and forget earlier failures."""
         with self._lock:
             self._failures, self._opened_at, self._probing = 0, None, False
 
+    def release(self) -> None:
+        """The call ended without a verdict (cancelled, throttled, a refused request), v1.25.0: a
+        half-open probe is given back, so the next call can probe. The state does not change."""
+        with self._lock:
+            self._probing = False
+
     def record_failure(self) -> None:
+        """The call failed: open the circuit at the threshold, or at once after a failed probe."""
         with self._lock:
             self._failures += 1
             if self._probing or self._failures >= self._threshold:
@@ -170,6 +183,8 @@ class Bulkhead:
 
     @contextlib.asynccontextmanager
     async def slot(self, timeout: float):
+        """Hold one of the places while the block runs. Raises BulkheadFullError when none is free within `timeout`
+        seconds."""
         self.waiting += 1
         try:
             await asyncio.wait_for(self._sem.acquire(), timeout=max(0.0, timeout))
@@ -181,6 +196,10 @@ class Bulkhead:
             yield
         finally:
             self._sem.release()
+
+
+# raised by E2A itself: they say nothing about the health of the dependency
+_STRUCTURAL_ERRORS = (CircuitOpenError, BulkheadFullError, DeadlineExceeded, AdmissionTimeout)
 
 
 class ResiliencePolicy:
@@ -222,22 +241,37 @@ class ResiliencePolicy:
                    max_retries: int = 0, idempotent: bool = False,
                    retryable: Callable[[BaseException], bool] = None,
                    counts_for_circuit: Callable[[BaseException], bool] = None,
-                   delay_for: Callable[[BaseException], Optional[float]] = None):
+                   delay_for: Callable[[BaseException], Optional[float]] = None, settle_success: bool = True):
         """v1.5.1: `counts_for_circuit(e)` False keeps a failure out of the circuit breaker
         (throttling is not an outage); `delay_for(e)` gives a minimum wait before the retry
-        (a server's Retry-After). Both default to the previous behaviour."""
+        (a server's Retry-After). Both default to the previous behaviour.
+        v1.25.0: with settle_success=False a result is not yet a success of the dependency (the first
+        piece of a stream); the caller reports the end with settle()."""
         if deadline:
             deadline.check(f'calling {self.name}')
         if self.bulkhead is None:
             return await self.__attempts(fn, deadline, max_retries, idempotent, retryable,
-                                         counts_for_circuit, delay_for)
+                                         counts_for_circuit, delay_for, settle_success)
         wait = deadline.bound(self.bulkhead_timeout) if deadline else self.bulkhead_timeout
         async with self.bulkhead.slot(wait):
             return await self.__attempts(fn, deadline, max_retries, idempotent, retryable,
-                                         counts_for_circuit, delay_for)
+                                         counts_for_circuit, delay_for, settle_success)
+
+    def settle(self, error: Optional[BaseException] = None,
+               counts_for_circuit: Callable[[BaseException], bool] = None) -> None:
+        """Report the end of one call to the circuit breaker (v1.25.0): a success without `error`,
+        a failure when the error counts, and no verdict when it does not (a refused request, an
+        expired deadline, a cancellation)."""
+        if error is None:
+            self.breaker.record_success()
+        elif (isinstance(error, Exception) and not isinstance(error, _DETERMINISTIC_ERRORS + _STRUCTURAL_ERRORS)
+                and (counts_for_circuit(error) if counts_for_circuit else True)):
+            self.breaker.record_failure()
+        else:
+            self.breaker.release()
 
     async def __attempts(self, fn, deadline, max_retries, idempotent, retryable,
-                         counts_for_circuit=None, delay_for=None):
+                         counts_for_circuit=None, delay_for=None, settle_success=True):
         self.budget.deposit()
         attempt = 0
         while True:
@@ -249,16 +283,16 @@ class ResiliencePolicy:
             self.stats['attempts'] += 1
             try:
                 result = await fn()
-                self.breaker.record_success()
+                if settle_success:
+                    self.breaker.record_success()
                 return result
             except asyncio.CancelledError:
+                self.breaker.release()
                 raise
             except Exception as e:
                 is_timeout = isinstance(e, (asyncio.TimeoutError, TimeoutError))
-                structural = isinstance(e, (CircuitOpenError, BulkheadFullError, DeadlineExceeded, AdmissionTimeout))
-                if (not isinstance(e, _DETERMINISTIC_ERRORS) and not structural
-                        and (counts_for_circuit(e) if counts_for_circuit else True)):
-                    self.breaker.record_failure()
+                structural = isinstance(e, _STRUCTURAL_ERRORS)
+                self.settle(e, counts_for_circuit)
                 can_retry = (attempt <= max_retries and not isinstance(e, _DETERMINISTIC_ERRORS)
                              and not structural and not isinstance(e, NFRViolationError)
                              and (idempotent or not is_timeout)

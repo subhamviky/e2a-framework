@@ -39,6 +39,9 @@ class TransportMissing(ValueError, NotImplementedError):
 
 
 class BaseToolService(ABC, _PropagationMixin):
+    """A client for one tool or API, over REST or MCP. execute() checks the input and adds timeout, retry rules,
+    circuit breaker and a typed outcome; a subclass supplies the endpoint, the payload, the input check and the
+    transport."""
     # v1.2: True for a tool with a material effect (reachable only through io_modify,
     # always with an idempotency key); False for a read (io_read, retried freely).
     material: bool = False

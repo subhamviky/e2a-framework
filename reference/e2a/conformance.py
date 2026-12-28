@@ -14,7 +14,8 @@ subclass implements them) and private methods (the framework owns them).
                  and was removed in v1.3 (get_endpoint -> _get_endpoint).
 
 The rule sets are read from the e2a classes themselves, so they follow the framework:
-framework-owned = the public, non-abstract methods of an e2a class; hooks = its
+framework-owned = the public, non-abstract methods of an e2a class, without the optional
+port methods an adapter may implement (v1.25.0, such as BaseObservability.span); hooks = its
 single-underscore methods.
 
     python -m e2a.conformance src/ [--lenient] [--quiet]    exit 1 on an error
@@ -35,6 +36,7 @@ _DEPRECATED_HOOKS = {'get_endpoint': '_get_endpoint'}      # public in v1.1, pro
 
 @dataclass(frozen=True)
 class Finding:
+    """One result of the check: the rule, its severity, the place in the code, and what is wrong."""
     rule: str
     severity: str
     path: str
@@ -49,7 +51,7 @@ class Finding:
 @dataclass(frozen=True)
 class _FrameworkClass:
     owned: frozenset          # framework-owned public methods (overriding them breaks R1)
-    abstract_public: frozenset
+    abstract_public: frozenset     # and the optional port methods
     private: frozenset        # '__name' methods
     hooks: frozenset          # '_name' methods
     attributes: frozenset     # public data attributes (stages, tool_policy, ...): set by subclasses
@@ -62,7 +64,7 @@ def _framework_classes() -> Dict[str, _FrameworkClass]:
         cls = getattr(e2a, name)
         if not inspect.isclass(cls) or not cls.__module__.startswith('e2a.'):
             continue
-        owned, abstract, private, hooks, attributes = set(), set(), set(), set(), set()
+        owned, abstract, optional, private, hooks, attributes = set(), set(), set(), set(), set(), set()
         for klass in cls.__mro__:
             if not klass.__module__.startswith('e2a.'):
                 continue
@@ -80,9 +82,11 @@ def _framework_classes() -> Dict[str, _FrameworkClass]:
                     hooks.add(attr)
                 elif getattr(getattr(cls, attr, None), '__isabstractmethod__', False):
                     abstract.add(attr)
+                elif getattr(value, '__e2a_optional_port__', False):
+                    optional.add(attr)
                 else:
                     owned.add(attr)
-        found[name] = _FrameworkClass(frozenset(owned - abstract), frozenset(abstract),
+        found[name] = _FrameworkClass(frozenset(owned - abstract), frozenset(abstract | optional),
                                       frozenset(private), frozenset(hooks), frozenset(attributes))
     return found
 
@@ -207,6 +211,7 @@ def failed(findings: Iterable[Finding], strict: bool = True) -> bool:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """The command line of `python -m e2a.conformance`. Returns 1 when a rule is broken, else 0."""
     import argparse
     parser = argparse.ArgumentParser(prog='python -m e2a.conformance',
                                      description='Check the E2A Governed Entry Point rules (R1-R3).')
@@ -246,6 +251,7 @@ class AgentContract:
     config: Optional[Dict] = None
 
     def make_agent(self):
+        """Return a new instance of the agent under test. Required, unless the class sets `agent`."""
         raise NotImplementedError('AgentContract: implement make_agent() (or set `agent`)')
 
     # --------------------------------------------------------------- helpers
@@ -282,6 +288,7 @@ class AgentContract:
 
     # ----------------------------------------------------------------- tests
     def test_run_never_raises_on_a_hook_error(self):
+        """An error in a hook ends in the state that run() returns; it does not reach the caller."""
         from e2a._contract import declares_ctx
         agent = self._agent()
 
@@ -298,6 +305,7 @@ class AgentContract:
         assert isinstance(state, dict)
 
     def test_a_model_step_below_min_confidence_falls_back_and_commits_nothing(self, monkeypatch):
+        """An answer that is not good enough goes to the fallback, and no material tool is called."""
         calls = self._spy_material(monkeypatch)
         state = self._agent().run(self._state(), self._config(min_confidence=1.01), idempotency_key='contract-1')
         if state.get('evaluation') is None and 'response' not in state:
@@ -307,12 +315,14 @@ class AgentContract:
             assert calls == [], f'material tools called after a rejected evaluation: {calls}'
 
     def test_nothing_material_happens_after_the_deadline(self, monkeypatch):
+        """With an expired deadline, no material tool is called."""
         from e2a.core import Deadline
         calls = self._spy_material(monkeypatch)
         self._agent().run(self._state(), self._config(), idempotency_key='contract-2', deadline=Deadline.after(0))
         assert calls == [], f'material tools called after the deadline: {calls}'
 
     def test_the_request_tenant_reaches_the_result(self):
+        """The state that run() returns has the tenant of the request."""
         state = self._agent().run(self._state(), self._config())
         assert state.get('tenant_id') == self._state()['tenant_id']
 

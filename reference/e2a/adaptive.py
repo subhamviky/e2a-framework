@@ -8,6 +8,7 @@ from .core import Deadline
 
 
 class BudgetExceeded(PermissionError):
+    """A reservation would pass a limit of the turn. Nothing was charged for it."""
     pass
 
 
@@ -36,11 +37,16 @@ class TurnBudget:
 
     @property
     def used(self):
+        """What was reserved so far: model and tool calls, tokens, cost in millionths, and delegated calls if there
+        were any."""
         with self._lock:
             return {key: value for key, value in self._used.items() if key != 'delegation_calls' or value}
 
     @contextmanager
     def reserve(self, kind, *, depth, tokens=0, cost_micros=None):
+        """Charge one call before it runs, and yield the deadline of the turn for it. kind: model, tool, delegation
+        or dispatch. tokens and cost_micros are upper bounds; a cost must be given, 0 for a free call. Raises
+        BudgetExceeded when a limit is reached, and ValueError for a missing bound."""
         if kind not in ('model', 'tool', 'delegation', 'dispatch') or any(type(v) is not int or v < 0
                                                 for v in (depth, tokens, cost_micros)):
             raise ValueError('explicit upper bounds required')

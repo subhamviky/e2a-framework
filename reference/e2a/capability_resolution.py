@@ -119,6 +119,9 @@ def _check_schema(model: type[BaseModel], *, request: bool) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ImplementationBinding:
+    """One way to run a capability: a trusted handler with its kind, transport, risk and priority (the lowest
+    number is first), the contract versions it supports, its own authorization, and what it needs (features,
+    regions, a cost bound)."""
     implementation_id: str
     version: int
     contract_versions: tuple[int, ...]
@@ -168,6 +171,8 @@ class ImplementationBinding:
 
 @dataclass(frozen=True, slots=True)
 class CapabilitySpec:
+    """The contract of one version of a capability: typed input and output, risk, authorization, and the
+    implementations that may serve it."""
     capability_id: str
     version: int
     description: str
@@ -197,6 +202,7 @@ class CapabilitySpec:
         object.__setattr__(self, "implementations", tuple(sorted(bindings, key=lambda binding: binding.priority)))
 
     def validate_output(self, output: Mapping) -> BaseModel:
+        """The output as an instance of output_schema. Raises ValueError when it does not match the contract."""
         return _validate(self.output_schema, _payload_json(output, request=False))
 
 
@@ -209,6 +215,8 @@ def _validate(schema: type[BaseModel], payload: bytes) -> BaseModel:
 
 @dataclass(frozen=True, slots=True, init=False)
 class CapabilityRequest:
+    """A request for one capability version. The arguments are stored as JSON, so nobody can change them after the
+    check."""
     capability_id: str
     version: int
     _payload: bytes = field(repr=False)
@@ -243,6 +251,7 @@ class CapabilityRegistry:
         object.__setattr__(self, "_specs", MappingProxyType(indexed))
 
     def get(self, capability_id: str, version: int) -> CapabilitySpec:
+        """The contract of a capability version. KeyError when it is not registered."""
         _check_key(capability_id, version)
         try:
             return self._specs[(capability_id, version)]
@@ -250,6 +259,8 @@ class CapabilityRegistry:
             raise KeyError("unregistered capability version") from None
 
     def validate_request(self, request: CapabilityRequest) -> tuple[CapabilitySpec, BaseModel]:
+        """The contract of a request and its arguments as an instance of the input schema. Raises ValueError when
+        they do not match."""
         if not isinstance(request, CapabilityRequest):
             raise TypeError("expected a capability request")
         spec = self.get(request.capability_id, request.version)
@@ -328,6 +339,9 @@ class CapabilityReadTool:
                          args.model_copy(deep=True)) is True
 
     async def execute(self, payload, config=None, *, ctx, safe_to_retry=False):
+        """Run the granted implementation with the best priority; the next one only after a transient failure of a
+        read, up to max_attempts. Returns a typed result with status, body, attempts and the implementation that
+        answered. A failure is a status, such as DENIED, EXHAUSTED or UNAVAILABLE."""
         scope = active_delegation.get()
         if ctx.tenant_id != self._identity.tenant_id or (scope is not None and (
             self._identity != scope.identity or ctx.correlation_id != scope.context.correlation_id

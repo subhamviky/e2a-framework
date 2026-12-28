@@ -54,6 +54,7 @@ class Step:
     material: bool = False
 
     def agent_for(self, state: Dict[str, Any]) -> Any:
+        """The agent of this step, the same for every state."""
         return self.agent
 
 
@@ -69,6 +70,7 @@ class Route:
     material: bool = False
 
     def agent_for(self, state: Dict[str, Any]) -> Any:
+        """The agent for the value of the field `by`, else the default. ValueError when there is neither."""
         agent = self.agents.get(state.get(self.by), self.default)
         if agent is None:
             raise ValueError(f"step '{self.name}': no agent for {self.by}={state.get(self.by)!r}")
@@ -101,6 +103,7 @@ class Steps:
         self.steps: Sequence[Any] = tuple(steps)
 
     def index(self, name: str) -> int:
+        """The position of the named step. ValueError when there is none."""
         for i, step in enumerate(self.steps):
             if step.name == name:
                 return i
@@ -108,6 +111,7 @@ class Steps:
 
     @property
     def claim_at(self) -> int:
+        """The position of the first material step, or 0. The idempotency claim is taken before it."""
         return next((i for i, s in enumerate(self.steps) if s.material), 0)
 
 
@@ -144,6 +148,8 @@ def _snapshot(state: Dict[str, Any]) -> Dict[str, Any]:
 # ==================================================
  
 class BaseWorkflow(ABC, _PropagationMixin):
+    """Runs one request from start to end: context, idempotency claim, the steps with their agents, a pause for an
+    approval, and telemetry. A subclass implements _build_workflow(); callers use execute() and resume()."""
  
     def execute(self, state: Dict[str, Any], config: Dict[str, Any] = None,
                 **kwargs) -> Dict[str, Any]:

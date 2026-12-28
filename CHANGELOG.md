@@ -2,9 +2,47 @@
 
 All notable changes to the E2A framework documents and reference code.
 
-## Unreleased
+## v1.25.0 • Rights inside a tenant, late events, and streams that say how they ended
 
+`e2a-framework` 1.25.0. `e2a-adapters` stays at 1.16.0 and e2a-java at 1.24.0: their code did not change. New abilities are optional, and existing subclasses keep working. **Three things that were ignored before are now errors. Read "To upgrade" first.**
+
+**Retrieval**
+
+- **A filter is a part of the search (E2A-065). Behaviour change.** `retrieve(filter={'department': 'hr'})` was accepted and ignored: all passages of the tenant came back. Now the index gets a typed `SearchFilter`. An index, or a pipeline with its own search, that does not declare `supports_filter` refuses with `FilterNotSupported`. An unknown argument of `retrieve()` raises a `TypeError`.
+- **A late event does not replace a newer document (E2A-064).** A document may carry a `change_number` from its source system. An index that declares `supports_change_numbers` ignores older events and keeps a marker after a deletion. `ingest()` reports them in the new `ignored_keys`. Without a number nothing changes.
+- **An index can say which embedding model filled it (EMP-039).** Another model is then refused. An index without an entry gives a warning.
+- **A reranker chooses from 20 passages, not from 5 (EMP-043). Behaviour change with a bound reranker.** The new setting is `rag_candidates`. The number of results stays the same.
+- **New:** `InMemoryVectorIndex` as the reference, `e2a.port_contract.check_vector_index` to test an index, and `standard_hit()` for the citation fields `source`, `page` and `version`.
+
+**Model calls and tools**
+
+- **A stream is retried until its first piece is shown (E2A-063). Behaviour change.** After that, never. The circuit breaker now counts streams (a running one does not hold up the trial call after an outage), and the deadline bounds the wait for each piece.
+- **A stream can end with its result (E2A-063).** `process_inference_stream(include_result=True)` yields one dict at the end, with tool calls, stop reason, usage and cost. Without the option callers get only text, as before.
+- **The circuit breaker no longer gets stuck.** When the one trial call after an outage was cancelled or throttled, every later call was refused.
+- **Cached tokens have their own price (EMP-025). Behaviour change.** `model_price_table` takes `cache_write_per_mtok`. A missing cache price is now the input price; it was zero. `Usage.total_tokens` includes cached tokens.
+- **Spans (EMP-050).** `BaseObservability.span()` is called around each agent run, model call and tool call. It does nothing until an engine implements it.
 - **MCP tool errors (E2A-019). Behaviour change.** `BaseMCPServer` now reports `isError: true` when a tool omits `physical_success` or returns anything other than `True` for it. Exceptions are logged on the server. For material tools, a rejection before sending is `NOT_COMMITTED`. If the request may have been sent, the outcome is `UNKNOWN` and needs reconciliation before retrying.
+- **New setting `mcp_client_protocol_version`** for the gateway tools of managed providers (EMP-045).
+
+**Evaluation and documentation**
+
+- **A critical case must pass (E2A-073).** One case that failed with "tenant leak" disappeared in an average of 0.9. A case with `"critical": true` must pass in every trial, else the release gate fails. A gate with its own `_run_rag_eval` sets `evidence['failed_cases']` (an empty list when all passed), else each marked case counts as failed. The report lists each case that did not pass.
+- **Every public class and method has a description (E2A-080),** so an editor shows help. A test keeps it so.
+
+Nothing of this was tried in a real cloud account. The tests use in-memory stand-ins.
+
+**To upgrade:**
+
+1. Search your code for `retrieve(` calls with extra arguments. If a hook of your own reads one, make it a parameter of that hook or name it in `retrieve_options`. Remove the others.
+2. Did a call pass a filter? It had no effect until now. Check what those users could see. Then store the field with each chunk, and use an index that supports filters.
+3. With a bound reranker: set `rag_candidates` to 5 to keep the old number of candidates. The reranker service may bill by the number of passages.
+4. Add `cache_read_per_mtok` and `cache_write_per_mtok` to your price table, or cached tokens cost the input price.
+5. A stream may now raise `CircuitOpenError`, and it may call your adapter's `_dispatch_upstream_stream` again before the first piece. Set `llm_max_retries` to 0 to turn the retry off.
+6. A client of your MCP server that read `isError: false` for a result without `physical_success` now gets `true`: return `physical_success: True` from tools that worked.
+7. Mark the evaluation cases that must never fail with `"critical": true`, and set `eval_trials` to 3 or more for a real model.
+8. Use orchestration `v0.5.4` and managed providers `v0.6.0` with this version.
+
+Tests: `tests/test_v1250.py` and `tests/test_docstrings.py`, with a test for each issue.
 
 ## v1.24.0 • Every field is read, and a wrong number does not pass
 

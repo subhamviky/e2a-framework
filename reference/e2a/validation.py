@@ -33,6 +33,8 @@ class ValidationResult(dict):
     serializes directly as an HTTP 400 body with no extra mapping."""
  
 class BaseValidationService(ABC, _PropagationMixin):
+    """Checks a request before any workflow sees it: the validator registered for the agent, then the entitlement
+    of the tenant. A subclass fills validator_registry."""
  
     validator_registry: Dict[str, Any] = {}  # populated by the subclass
  
