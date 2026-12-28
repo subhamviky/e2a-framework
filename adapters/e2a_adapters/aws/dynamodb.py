@@ -490,10 +490,14 @@ class DynamoDBCheckpointStore(_DynamoDB, BaseCheckpointStore):
         cp['status'] = _str(item, 'status')
         if 'decided_by' in item:
             cp['decided_by'], cp['decided_at'] = _str(item, 'decided_by'), _num(item, 'decided_at')
+        if 'decision_reason' in item:
+            cp['decision_reason'] = _str(item, 'decision_reason')
         return cp
 
     def decide(self, checkpoint_id, status, decided_by, config=None, **kw) -> bool:
-        return self._update(self._k(checkpoint_id), 'SET #st = :new, decided_by = :by, decided_at = :at',
+        reason = kw.get('decision_reason')                    # v1.17.0
+        return self._update(self._k(checkpoint_id), 'SET #st = :new, decided_by = :by, decided_at = :at'
+                            + (', decision_reason = :why' if reason else ''),
                             '#st = :pending', {'#st': 'status'},
                             {':new': _s(status), ':by': _s(decided_by), ':at': _n(self.clock()),
-                             ':pending': _s('PENDING')}) is not None
+                             ':pending': _s('PENDING'), **({':why': _s(reason)} if reason else {})}) is not None

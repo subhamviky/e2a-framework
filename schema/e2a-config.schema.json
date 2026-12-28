@@ -642,6 +642,24 @@
       "registered_by": "e2a"
     },
     {
+      "key": "memory_window_turns",
+      "type": "integer",
+      "group": "Agents",
+      "env": "MEMORY_WINDOW_TURNS",
+      "default": 10,
+      "used_by": "SlidingWindowMemory.prune(), run_turn() \u2014 earlier turns a model gets; 0 = none (v1.27.0)",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "approval_ttl_seconds",
+      "type": "number",
+      "group": "Governance",
+      "env": "APPROVAL_TTL_SECONDS",
+      "default": null,
+      "used_by": "BaseWorkflow / BaseOrchestrator \u2014 a paused request can be decided this long; empty = no limit (v1.27.0)",
+      "registered_by": "e2a"
+    },
+    {
       "key": "approved_agents",
       "type": "array",
       "group": "Governance",
@@ -1727,6 +1745,8 @@
               "min_confidence",
               "max_latency",
               "max_tokens",
+              "memory_window_turns",
+              "approval_ttl_seconds",
               "approved_agents",
               "approved_models",
               "approved_tools",

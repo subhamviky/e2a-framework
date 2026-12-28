@@ -164,6 +164,8 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
     _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
+    _k('memory_window_turns', 'MEMORY_WINDOW_TURNS', 10, int, 'Agents', 'SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0)'),
+    _k('approval_ttl_seconds', 'APPROVAL_TTL_SECONDS', None, float, 'Governance', 'BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0)'),
     _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),
     _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'BaseRAGPipeline — embedding / reranker model allow-list'),
     _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', 'BaseToolService — tool_name must be listed'),

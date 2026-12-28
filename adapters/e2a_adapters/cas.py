@@ -400,6 +400,8 @@ class CasCheckpointStore(BaseCheckpointStore):
         cp['status'] = r['status']
         if 'decided_by' in r:
             cp['decided_by'], cp['decided_at'] = r['decided_by'], r.get('decided_at')
+        if r.get('decision_reason'):
+            cp['decision_reason'] = r['decision_reason']
         return cp
 
     def decide(self, checkpoint_id, status, decided_by, config=None, **kw) -> bool:
@@ -409,6 +411,8 @@ class CasCheckpointStore(BaseCheckpointStore):
             if not current or current[0].get('status') != 'PENDING':
                 return False
             new = dict(current[0], status=status, decided_by=decided_by, decided_at=self.clock())
+            if kw.get('decision_reason'):                     # v1.17.0
+                new['decision_reason'] = kw['decision_reason']
             if _write(b, k, current, new, self._ttl_at()):
                 return True
         raise _exhausted(f'decision on checkpoint {checkpoint_id!r}')

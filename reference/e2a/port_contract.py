@@ -28,7 +28,8 @@ from typing import Callable, List
 from .core import ClaimStatus, PhysicalOutcome
 
 __all__ = ['FakeClock', 'check_idempotency_store', 'check_idempotency_tenants', 'check_transactional_store', 'check_lease',
-           'check_checkpoint_store', 'check_checkpoint_repeat', 'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
+           'check_checkpoint_store', 'check_checkpoint_repeat', 'check_checkpoint_reason', 'check_conversation_turns',
+           'check_llm_service', 'check_message_broker', 'check_outbox_store', 'check_outbox_parking',
            'check_transactional_outbox', 'check_conversation_store', 'check_vector_index', 'check_all']
 
 VALUE = {'amount': '100.25', 'count': 3, 'ratio': 0.5, 'ok': True, 'none': None,
@@ -298,6 +299,25 @@ def check_checkpoint_store(make: Callable[[FakeClock], object], race: int = 8) -
         s.save(cp)
         results = _race(race, lambda i: s.decide(cid, 'APPROVED', f'user-{i}'))
         r.check(f'{race} concurrent decisions: exactly one wins', sum(1 for x in results if x) == 1)
+    return r.passed
+
+
+def check_checkpoint_reason(make: Callable[[FakeClock], object]) -> List[str]:
+    """v1.27.0: decide() keeps the reason of a decision, and stores EXPIRED like any other decision."""
+    r = _Run('checkpoint store, reason and expiry')
+    s = make(FakeClock())
+    ids = [_key('cp'), _key('cp')]
+    for cid in ids:
+        s.save({'checkpoint_id': cid, 'tenant_id': 't1', 'status': 'PENDING', 'step': 'approve', 'state': {'n': 1},
+                'idempotency_key': 'req-1', 'correlation_id': 'c-1', 'requested_by': 'agent', 'created_at': 1.5,
+                'expires_at': 9.5}, tenant_id='t1')
+    r.check('the expiry is stored', s.load(ids[0], tenant_id='t1')['expires_at'] == 9.5)
+    r.check('no reason before a decision', 'decision_reason' not in s.load(ids[0], tenant_id='t1'))
+    s.decide(ids[0], 'REJECTED', 'alice', tenant_id='t1', decision_reason='wrong amount: 1 €')
+    r.check('the reason is stored', s.load(ids[0], tenant_id='t1').get('decision_reason') == 'wrong amount: 1 €')
+    s.decide(ids[1], 'EXPIRED', 'system:expired', tenant_id='t1')
+    r.check('an expired checkpoint cannot be approved', s.decide(ids[1], 'APPROVED', 'bob', tenant_id='t1') is False
+            and s.load(ids[1], tenant_id='t1')['status'] == 'EXPIRED')
     return r.passed
 
 
@@ -878,4 +898,43 @@ def check_conversation_store(make, race=8):
         run.check('one writer', sum(_race(race, writer)) == 1)
     store.delete(owner, 'thread', 2 if race > 1 else 1)
     refused(PermissionError, lambda: store.load(owner, 'thread'), 'deleted load')
+    return run.passed
+
+
+def check_conversation_turns(make, race=8):
+    """v1.27.0: whole turns in one entry. make(clock) gives a store whose redactor replaces the word 'secret'."""
+    from .conversation import ConversationConflict, ConversationMessage
+    from .identity import Identity
+    from .turns import TurnAnswer, history_messages, run_turn
+
+    run, store, who = _Run('conversation turns'), make(FakeClock()), Identity('a', 'owner')
+    store.create(who, 'thread', participants={'owner'})
+    tools = ({'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': 'c1', 'name': 'find', 'arguments': {'q': ['secret', 7, None, True]}, 'provider_data': 'secret'}]},
+             {'role': 'tool', 'tool_call_id': 'c1', 'content': 'the secret is 1.5'})
+    done = run_turn(store, who, 'thread', 't1', 'tell me the secret', lambda history, key: TurnAnswer('ok', tools))
+    loaded = store.load(who, 'thread')
+    stored = history_messages(loaded)
+    run.check('a turn is kept whole', done.status == 'DONE' and done.remembered and [m['role'] for m in stored] == [
+        'user', 'assistant', 'tool', 'assistant'] and loaded.messages[-1] == done.entry, str(stored))
+    run.check('every text is redacted', 'secret' not in repr(loaded), repr(loaded))
+    run.check('other values are unchanged', stored[1]['tool_calls'][0]['arguments']['q'][1:] == [7, None, True])
+    try:
+        store.compare_and_append(who, 'thread', loaded.version, ConversationMessage(
+            'bad', '', turn=({'role': 'user', 'content': 'x'}, tools[0], {'role': 'assistant', 'content': 'y'})))
+        run.check('a call without its result is refused', False)
+    except ValueError:
+        run.check('a call without its result is refused', True)
+
+    ran = []
+
+    def attempt(i):
+        try:
+            return run_turn(store, who, 'thread', 't2', 'again',
+                            lambda history, key: (ran.append(key), TurnAnswer('ok'))[1]).status
+        except ConversationConflict:
+            return 'CONFLICT'
+    results = _race(race, attempt) if race >= 2 else [attempt(0)]
+    run.check(f'{race} equal turns at once: the work runs once', len(ran) == 1 and results.count('DONE') == 1,
+              str(results))
     return run.passed

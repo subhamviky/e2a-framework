@@ -2,6 +2,30 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.27.0 • Chats with memory, and approvals that end
+
+`e2a-framework` 1.27.0 and `e2a-adapters` 1.17.0. e2a-java stays at 1.24.0. Existing code runs unchanged: everything here is new or off by default.
+
+- **New: `run_turn()`.** It runs one chat turn around a workflow at most once, across instances too. It reserves the turn in the `ConversationStore` before any model call, passes the workflow an idempotency key, and stores the result. A retry gets `REPEATED` or `UNRESOLVED`, and nothing runs. `abandon_turn()` frees a conversation whose process stopped.
+- **New: a store entry can hold a whole turn** (`ConversationMessage.turn`): the question, the tool calls with their results, and the answer. The store refuses a call without its result, and redacts every text and number, tool arguments included.
+- **New: `SlidingWindowMemory`,** the first implementation of `BaseMemoryManager`. One setting, `memory_window_turns` (default 10). It drops whole turns only.
+- **New: `approval_ttl_seconds`.** A paused request that is decided too late is refused with `APPROVAL_EXPIRED`, and nothing runs. Without the setting nothing changes. It covers `BaseWorkflow` and the CQRS `BaseOrchestrator`.
+- **New: a reason for a decision.** `resume(..., {'approved': False, 'decided_by': ..., 'reason': ...})` stores it. A rejected state has it as `decision_reason`.
+- **New: rule R4 in `e2a.conformance`,** a note that never fails: a material step while no checked file names `ApprovalStage`.
+- **New: `reference/billing_chat.py`,** an offline chat with memory and an approval.
+- **Adapters:** all checkpoint stores keep the reason. The Firestore conversation store keeps whole turns, up to 256 KiB. Its entries without a turn are stored byte for byte as before.
+
+**To upgrade:**
+
+1. A conversation store of your own must call `e2a.conversation.clean_turn(message.turn, redact)` and store `turn` and `status`. Check it with `e2a.port_contract.check_conversation_turns`.
+2. A checkpoint store of your own must store `decision_reason`, which `decide()` gets as a keyword. Check it with `check_checkpoint_reason`.
+3. `decision_reason` in an incoming request is removed, like `approved_by`. `conversation_history` is not part of the request's fingerprint and is not saved in a checkpoint.
+4. Upgrade every instance before you use `run_turn()` with Firestore: adapters 1.16.0 read an entry without its turn.
+
+See the [chat guide](docs/adaptive-compatibility.md#a-chat-turn-around-a-workflow) and [ADR 0015](docs/engineering/adr/0015-a-chat-turn-is-reserved-and-stored-whole.md).
+
+Tests: `tests/test_v1270.py`, `adapters/tests/test_v1170.py`.
+
 ## v1.26.0 • An approval covers what the approver saw
 
 `e2a-framework` 1.26.0. `e2a-adapters` stays at 1.16.0 and e2a-java at 1.24.0: their code did not change. **Two checks are stricter. Read "To upgrade" first.**

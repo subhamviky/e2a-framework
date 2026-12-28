@@ -217,6 +217,8 @@ class InMemoryCheckpointStore(BaseCheckpointStore):
             if cp is None or cp['status'] != 'PENDING':
                 return False
             cp.update(status=status, decided_by=decided_by, decided_at=time.time())
+            if kw.get('decision_reason'):
+                cp['decision_reason'] = kw['decision_reason']
             return True
 
 
