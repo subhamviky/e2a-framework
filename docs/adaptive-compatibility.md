@@ -13,7 +13,7 @@ V1.12.0 introduced opt-in contracts to E2A. The fixed agent and workflow paths r
 | Finance assistant (checked at the `v1.27.0` adoption) | E2A `v1.27.0`, orchestration `v0.6.0` and optional managed providers `v0.6.1`. It composes through `bindings_from_profile`. |
 | Order-to-cash, reconciliation and the settlement audit (checked at the `v1.18.0` adoption) | E2A `v1.18.0` and optional managed providers `v0.2.7`. Order-to-cash and the audit assistant re-export `PagedIndex`. Reconciliation uses `build_profile_llm` only. |
 | A2C | Pins its own E2A tag (`v1.28.0` in A2C `v1.21.0`). |
-| Java and DSA | The Java packages on the `v1.18.0` tag remain `1.11.0`; `v1.21.0` releases them again as `1.21.0`, `v1.24.0` to `v1.27.0` have them as `1.24.0`, and the current release as `1.25.0`. DSA pins were not part of this adoption. Python adaptive features carry no Java parity claim. |
+| Java and DSA | The Java packages on the `v1.18.0` tag remain `1.11.0`; `v1.21.0` releases them again as `1.21.0`, `v1.24.0` to `v1.27.0` have them as `1.24.0`, and the current release as `1.28.0`, equal to the tag again. DSA pins were not part of this adoption. Python adaptive features carry no Java parity claim. |
 
 `PagedIndex` and `build_profile_llm` are the public additions at `v1.18.0` ([ADR 0013](engineering/adr/0013-share-paged-index-and-profile-bootstrap-by-composition.md)):
 

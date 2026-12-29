@@ -119,7 +119,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.28.0` is `1.25.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.28.0` is `1.28.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)

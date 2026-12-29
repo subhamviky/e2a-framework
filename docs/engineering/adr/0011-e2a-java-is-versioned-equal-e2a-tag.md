@@ -1,6 +1,6 @@
 # ADR 0011: e2a-java is versioned equal to the E2A tag
 
-- **Status:** Accepted; not followed since v1.25.0 (see the note)
+- **Status:** Accepted
 - **Date:** v1.9.1
 - **Deciders:** repository owner
 
@@ -18,6 +18,6 @@ B.
 
 ## Consequences
 
-**Note (29 December 2026).** Since v1.25.0 a release without Java changes leaves e2a-java at its number: 1.24.0 went with the tags `v1.24.0` to `v1.27.0`, 1.25.0 goes with `v1.28.0`. A consumer builds from the E2A tag and names the version in the poms of that tag. No record replaces this one yet.
+**Note (29 December 2026).** Several tags between v1.12.0 and v1.27.0 kept an older Java number, for example 1.24.0 with `v1.25.0` to `v1.27.0`. From v1.28.0 the numbers are equal again, and a release that changes no Java code also raises it.
 
 A consumer pins one number. Java is built and tested in CI (`mvn verify` for core, cqrs, identity, spring-jpa and test modules).
