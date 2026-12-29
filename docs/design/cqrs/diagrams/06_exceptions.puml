@@ -21,6 +21,7 @@ NFRViolationError <|-- CircuitOpenError
 NFRViolationError <|-- BulkheadFullError
 note right of DehydrationInterrupt
   status = AWAITING_WEBHOOK
+  checkpoint stored for resume()
   claim -> fail(retryable=True)
   not dead-lettered
 end note

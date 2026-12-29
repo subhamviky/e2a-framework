@@ -17,6 +17,7 @@ abstract class BaseGovernanceFramework <<template method>> {
   +enforce_governance_gate(state, io_config,\n  config=None, **kw) : dict
   -__enforce_tenant_quota(state, io_config)
   -__trigger_dehydration(state, config, **kw)
+  #_requires_approval(state, config, **kw) : bool
   ..abstract hooks..
   #_execute_semantic_firewall(state, config, **kw) : dict
   #_verify_sandbox_profile(config, **kw)

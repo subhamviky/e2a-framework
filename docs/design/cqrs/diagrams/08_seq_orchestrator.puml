@@ -8,7 +8,7 @@ participant "BaseGovernanceFramework" as G
 participant "Command / Query\nservice" as S
 participant "BaseObservability" as OB
 C -> O : execute(state, config, **kw)
-O -> O : require tenant_id (ValueError if absent)
+O -> O : engines of the right class (else TypeError);\nremove approvals from the request;\nrequire tenant_id (ValueError if absent)
 O -> O : correlation_id, io_config,\nresolve deadline + idempotency key
 O -> O : is_read = _is_read_scenario()
 alt command AND idempotency_store bound
@@ -30,7 +30,7 @@ group try
   S --> O : DTO dict (becomes state)
 end
 alt except DehydrationInterrupt
-  O -> O : status = AWAITING_WEBHOOK
+  O -> O : status = AWAITING_WEBHOOK;\ncheckpoint stored: resume() decides it later
 else except ConcurrencyConflict
   O -> O : status = CONFLICT ; conflict = str(c)\n(no failed_keys, no DLQ)
 else except Exception
