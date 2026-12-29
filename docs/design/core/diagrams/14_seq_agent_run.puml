@@ -32,6 +32,6 @@ alt DehydrationInterrupt
 else other Exception
   A -> A : failed_keys += key ; _handle_error()  (not raised)
 end
-A -> A : latency > max_latency ? → raise NFRViolationError
+A -> A : latency > max_latency ? → state['slo_breached'] + WARN (not raised)
 A --> W : state
 @enduml

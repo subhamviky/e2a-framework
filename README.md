@@ -55,7 +55,7 @@ Each row names the class or method that does the work and a test that exercises 
 | A7 | Two workers on one job | Leases with fencing tokens (`BaseDistributedLock`); an expired claim is taken over | [port contract](tests/test_port_contract.py), [test_v170](tests/test_v170.py) |
 | A8 | Overload, one tenant starving the others | `InflightLimiter` / `CapacityStage`, per-tenant permits, `validate_capacity`; a bounded wait, then a typed `AdmissionTimeout` or `BulkheadFullError` | [test_governance_stages](tests/test_governance_stages.py), [smoke](reference/smoke_test_concurrency.py) |
 | A9 | Cache stampede | `BaseCacheStore.get_or_load` (single flight) | [smoke](reference/smoke_test_concurrency.py) |
-| A10 | Slow paths | A `Deadline` per request; `max_latency` raises `NFRViolationError` | [test_governance_stages](tests/test_governance_stages.py) |
+| A10 | Slow paths | A `Deadline` per request stops it with `DeadlineExceeded`; `max_latency` records a slow agent run | [test_governance_stages](tests/test_governance_stages.py) |
 | A11 | A crash in the middle of a workflow | `BaseCheckpointStore`; `BaseWorkflow.resume` (refuses a changed definition) | [port contract](tests/test_port_contract.py), [test_workflow_steps](tests/test_workflow_steps.py) |
 | A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN` parks the key; `BaseReconciliationService.reconcile` asks the system of record; never a blind retry | [smoke](reference/smoke_test_concurrency.py) |
 | A13 | A spoofed tenant or caller | `ClaimMapIdentityResolver` takes the tenant from verified claims, not the body; `require_roles` per action | [test_v170](tests/test_v170.py), [test_v180](tests/test_v180.py) |

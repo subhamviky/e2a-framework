@@ -31,8 +31,8 @@ class DehydrationInterrupt(Exception):
  
 class NFRViolationError(Exception):
     """Raised whenever a measured non-functional requirement is breached —
-    a latency SLO in BaseAgent.run() / BaseToolService.execute(), a capacity rejection or token-budget
-    exhaustion in BaseGovernanceFramework. Unlike DehydrationInterrupt, not
+    the limit of an upstream model call, a slow CQRS query, a capacity rejection or token-budget
+    exhaustion in BaseGovernanceFramework. A slow BaseAgent.run() is recorded, not raised. Unlike DehydrationInterrupt, not
     caught separately — falls through the normal except Exception path, so
     a breach is a regular failure: added to failed_keys, handed to
     _handle_error(), routed to the DLQ like any other exception."""

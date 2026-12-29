@@ -12,6 +12,7 @@ import pytest
 from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
                  FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
                  gateway_user)
+from e2a.core import PhysicalOutcome
 from e2a.context import MessageLog, ModifyAccess, ReadAccess
 from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
 from test_smoke_scripts import REFERENCE
@@ -467,6 +468,85 @@ def test_e2a_094_a_claim_that_refuses_for_good_is_not_retryable(aidlc, settle, p
     refused = aidlc.build(static_pipeline=static, idempotency_store=store)
     assert refused['phase_reached'] == phase and refused['success'] is False and refused['retryable'] is False
     assert G2C.built == 0 and refused['failed_keys'] == []
+
+
+def test_e2a_094_a_claim_that_needs_recovery_is_not_retryable(aidlc):  # noqa: F811
+    store = InMemoryIdempotencyStore()
+    store.claim('aidlc:pay:python:?:?', tenant_id='t', owner='o')
+    store.fail('aidlc:pay:python:?:?', retryable=False, outcome=PhysicalOutcome.UNKNOWN, tenant_id='t', owner='o')
+    refused = aidlc.build(static_pipeline=static_of(aidlc), idempotency_store=store)
+    assert refused['phase_reached'] == 'RECOVERY_REQUIRED' and refused['retryable'] is False and G2C.built == 0
+
+
+SCAFFOLD = {'success': False, 'status': 'unknown', 'project_root': '/work/pay'}
+FAILED = {'success': False, 'status': 'scaffold_failed', 'scaffold_result': SCAFFOLD}
+WRITTEN = {'success': False, 'status': 'critic_threshold_not_met', 'scaffold_result': {'success': True, 'project_root': '/work/pay'},
+           'generated_files': ['/work/pay/agent.py', '/common/base.py'], 'abstract_class_path': '/common/base.py'}
+
+
+def static_of(aidlc):
+    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
+    return type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
+
+
+@pytest.mark.parametrize('answer, named', [
+    (FAILED, ['/work/pay']), (WRITTEN, ['/work/pay/agent.py']),
+    ({**FAILED, 'scaffold_result': {'success': False, 'status': 'unknown'}}, ['the scaffold of pay:python:?:? (no path was reported)']),
+    ({**FAILED, 'scaffold_result': {**SCAFFOLD, 'status': 'conflict'}}, None),       # the files of another build
+    (RuntimeError('g2c broke'), ['files of pay:python:?:? (Phase A stopped without a report)'])])
+def test_e2a_094_the_result_and_the_dead_letter_name_what_the_clean_up_left(aidlc, monkeypatch, caplog, answer, named):  # noqa: F811
+    def generate(self, request, config):
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
+    monkeypatch.setattr(G2C, 'generate', generate)
+    store = InMemoryIdempotencyStore()
+    failed = aidlc.build(static_pipeline=static_of(aidlc), idempotency_store=store, dlq_queue_url='q')
+    assert failed.get('files_may_remain') == named and not failed['success']
+    sent = [r.getMessage() for r in caplog.records if r.getMessage().startswith('DLQ')]
+    assert len(sent) == 2 and all(('files_may_remain' in line) is bool(named) and (not named or named[0] in line) for line in sent)
+    assert [e['files'] for e in failed['message_log'] if e['event'] == 'pipeline_files_may_remain'] == ([named] if named else [])
+    assert store.state_of('aidlc:pay:python:?:?', 't') == 'FAILED_RETRYABLE'     # the claim is released, as before
+
+
+def test_e2a_094_only_what_was_not_deleted_is_named(aidlc, caplog):  # noqa: F811
+    class Half(aidlc.module.AIDLCSagaCompensator):
+        def _delete_scaffold(self, result, config): return 'scaffold_deleted'
+    G2C.answer = {**FAILED, 'generated_files': ['/elsewhere/agent.py']}
+    assert aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Half())['files_may_remain'] == ['/elsewhere/agent.py']
+
+    class Full(Half):
+        def _delete_inherited_class(self, result, config): return 'inherited_class_deleted'
+    assert 'files_may_remain' not in aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Full())
+
+    class Broken(Half):
+        def _delete_inherited_class(self, result, config): raise ConnectionError('object store down')
+    failed = aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Broken(), dlq_queue_url='q')
+    assert failed['files_may_remain'] == ['/elsewhere/agent.py'] and failed['retryable'] is False
+    assert "retryable=False" in caplog.messages[-1] and '/elsewhere/agent.py' in caplog.messages[-1]
+
+
+@pytest.mark.parametrize('phase, more, named', [
+    ('FAILED_A2C', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}}, ['/work/pay/src/a.py']),
+    ('FAILED_A2C', {'sdlc_result': {'response': {'artifacts': {'src/a.py': 'v1'}}}}, ['/work/pay/src/a.py']),
+    ('A2C_DONE', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}}, ['/work/pay/src/a.py']),
+    ('A2C_DONE', {'sdlc_result': {'status': 'REPLAYED', 'response': {'artifacts': {'src/a.py': 'v1'}}}}, None),
+    ('FAILED_A2C', {'sdlc_result': {'errors': ['bad']}}, None),                  # A2C wrote nothing
+    ('FAILED_A2C', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}, 'a2c_wrote': False}, None),
+    ('G2C_P0_DONE', {}, ['files of A2C in /work/pay (Phase B stopped without a report)'])])
+def test_e2a_094_the_files_of_a2c_are_named_too(aidlc, phase, more, named):  # noqa: F811
+    result = {'phase_reached': phase, 'build_key': 'k', 'dev_request': {'project_root': '/work/pay'}, **more}
+    aidlc.module.AIDLCSagaCompensator().compensate(result, {})
+    assert result.get('files_may_remain') == named
+
+
+def test_e2a_094_an_orphaned_shared_class_is_named_when_nothing_deletes_it(aidlc):  # noqa: F811
+    store = InMemoryTransactionalStore()
+    store.put_if_version('artifact:/common/base.py', {'refs': ['k'], 'created_by': 'k', 'deleted': False}, None)
+    result = {'phase_reached': 'G2C_P0_DONE', 'generator_result': {'generator_key': 'k', 'abstract_class_path': '/common/base.py'}}
+    config = {'artifact_store': store, 'compensation_delete_orphan_abstract': True}
+    assert aidlc.module.AIDLCSagaCompensator().compensate(result, config)['actions'] == ['abstract_class_delete_not_implemented']
+    assert result['files_may_remain'] == ['/common/base.py']
 
 
 def test_e2a_095_the_secret_scan_reads_the_build_and_not_the_current_folder(aidlc, tmp_path, monkeypatch):  # noqa: F811

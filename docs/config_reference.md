@@ -15,9 +15,9 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | dlq_queue_url | DLQ_QUEUE_URL | (unset) | _send_to_dlq() |
 | commit_gate_enabled | COMMIT_GATE_ENABLED | True | _commit_gate() |
 | expected_version | — (not env-resolvable) | (unset) | _commit_gate() — optional OCC version, caller-supplied per call |
-| idempotency_store_url | IDEMPOTENCY_STORE_URL | (unset) | BaseWorkflow.__resolve_idempotency() |
-| idempotency_ttl_seconds | IDEMPOTENCY_TTL_SECONDS | 86400 | __lookup_idempotency_store() |
-| tenant_routing_map | TENANT_ROUTING_MAP | {} | get_endpoint() — per-tenant overrides |
+| idempotency_store_url | IDEMPOTENCY_STORE_URL | (unset) | not read by core (E2A-092): for your own store adapter |
+| idempotency_ttl_seconds | IDEMPOTENCY_TTL_SECONDS | 86400 | BaseWorkflow / BaseOrchestrator — claim(ttl_seconds=...): how long a key is kept |
+| tenant_routing_map | TENANT_ROUTING_MAP | {} | RestToolService._get_endpoint() — per-tenant overrides |
 
 ### Bindings
 
@@ -38,11 +38,11 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | injection_patterns | E2A_INJECTION_PATTERNS | [] | v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction |
 | dlp_mask_email | E2A_DLP_MASK_EMAIL | False | v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see |
 | dlp_patterns_replace | E2A_DLP_PATTERNS_REPLACE | False | v1.6.0: true replaces the built-in DLP patterns instead of adding to them |
-| model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds | "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
+| model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds \| "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
 | structured_output_strict | E2A_STRUCTURED_OUTPUT_STRICT | False | v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it |
-| reasoning_effort | LLM_REASONING_EFFORT | (unset) | v1.6.1: minimal | low | medium | high | max; providers map it to their own control |
+| reasoning_effort | LLM_REASONING_EFFORT | (unset) | v1.6.1: minimal \| low \| medium \| high \| max; providers map it to their own control |
 | model_price_table | E2A_MODEL_PRICE_TABLE | {} | v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD — sets cost_usd on results; v1.25.0: a missing cache price is the input price |
-| quota_authority | E2A_QUOTA_AUTHORITY | 'e2a' | v1.6.1: e2a (the pod token bucket admits) | gateway (a gateway enforces quota; E2A skips its bucket, keeps concurrency) |
+| quota_authority | E2A_QUOTA_AUTHORITY | 'e2a' | v1.6.1: e2a (the pod token bucket admits) \| gateway (a gateway enforces quota; E2A skips its bucket, keeps concurrency) |
 | admission_throttle_decay | E2A_ADMISSION_THROTTLE_DECAY | 0.5 | v1.6.1: a provider throttle multiplies the pod admission share by this |
 | admission_throttle_floor | E2A_ADMISSION_THROTTLE_FLOOR | 0.1 | v1.6.1: the lowest admission share after throttles |
 | admission_recovery_seconds | E2A_ADMISSION_RECOVERY_SECONDS | 60.0 | v1.6.1: seconds for the share to recover linearly to 1 after a throttle |
@@ -79,9 +79,9 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.26.0 every text of the state is screened) |
 | guardrail_trusted_fields | GUARDRAIL_TRUSTED_FIELDS | [] | v1.26.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
 | guardrail_fail_open | GUARDRAIL_FAIL_OPEN | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
-| approved_agents | APPROVED_AGENTS | [] | BaseAgent.run() — agent_name must be listed |
-| approved_models | APPROVED_MODELS | [] | BaseRAGPipeline — embedding / reranker model allow-list |
-| approved_tools | APPROVED_TOOLS | [] | BaseToolService — tool_name must be listed |
+| approved_agents | APPROVED_AGENTS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
+| approved_models | APPROVED_MODELS | [] | not read by core (E2A-092): for your own hook |
+| approved_tools | APPROVED_TOOLS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools |
 
 ### Adaptive
 
@@ -152,7 +152,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
-| schema_registry | VALIDATION_SCHEMA_REGISTRY_PATH | {} | BaseValidationService validators |
+| schema_registry | VALIDATION_SCHEMA_REGISTRY_PATH | {} | not read by core (E2A-092): for your own validators; core takes validator_registry |
 | strict_mode | VALIDATION_STRICT_MODE | True | BaseValidationService.validate() |
 
 ### Agents
@@ -160,8 +160,8 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
 | min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
-| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
-| max_tokens | MAX_TOKENS | 5000 | BaseAgent.run() — token budget per call/workflow |
+| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call |
+| max_tokens | MAX_TOKENS | 5000 | not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens |
 | prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 
@@ -182,7 +182,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | faithfulness_threshold | FAITHFULNESS_THRESHOLD | 0.85 | BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate |
 | rag_top_k | RAG_TOP_K | 5 | BaseRAGPipeline.retrieve() — result count |
 | rag_candidates | RAG_CANDIDATES | 20 | v1.25.0: BaseRAGPipeline.retrieve() — passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used |
-| embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | BaseRAGPipeline.__embed() |
+| embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | not read by core (E2A-092): the pipeline uses its embedding_model object |
 | hybrid_alpha | HYBRID_ALPHA | 0.5 | BaseRAGPipeline._search_index() — vector vs keyword weight |
 | similarity_metric | SIMILARITY_METRIC | 'COSINE' | BaseRAGPipeline._search_index() io_config |
 | index_name | INDEX_NAME | (unset) | BaseRAGPipeline._search_index() — index / collection |
@@ -195,13 +195,13 @@ Every config key and environment variable used by the E2A framework, grouped by 
 |---|---|---|---|
 | timeout | TOOL_TIMEOUT | 5.0 | BaseToolService.__http_post() |
 | retries | TOOL_RETRIES | 3 | BaseToolService.execute() |
-| tool_base_url | TOOL_BASE_URL | 'http://localhost' | RestToolService.get_endpoint() |
+| tool_base_url | TOOL_BASE_URL | 'http://localhost' | RestToolService._get_endpoint() |
 | auth_token | TOOL_AUTH_TOKEN | (unset) | BaseToolService.__http_post() |
-| mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService.get_endpoint() |
+| mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService._get_endpoint() |
 | mcp_protocol_version | MCP_PROTOCOL_VERSION | '2025-06-18' | BaseMCPServer.serve() |
 | mcp_client_protocol_version | MCP_CLIENT_PROTOCOL_VERSION | (unset) | v1.25.0: provider MCP gateway tools — the revision the client speaks; unset: what client and server agree on |
 | mcp_server_name | MCP_SERVER_NAME | 'e2a-mcp-server' | BaseMCPServer — logging identity |
-| tool_filter | MCP_TOOL_FILTER | (unset) | BaseMCPServer — exposed-tool allow-list |
+| tool_filter | MCP_TOOL_FILTER | (unset) | not read by core (E2A-092): override BaseMCPServer._list_tools(); a call is not checked against it |
 | mcp_server_registry | MCP_SERVER_REGISTRY_PATH | {} | _resolve_tool_call() — checked first |
 | tool_registry | TOOL_REGISTRY_PATH | {} | _get_tool_service() — fallback path |
 | default_transport | DEFAULT_TOOL_TRANSPORT | 'http' | _get_tool_service() — final fallback |
@@ -212,8 +212,8 @@ Every config key and environment variable used by the E2A framework, grouped by 
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
-| shadow_mode_enabled | SHADOW_MODE_ENABLED | False | BaseWorkflow.execute() — Blue-Green / shadow trials |
-| shadow_target_pipeline | SHADOW_TARGET_PIPELINE | (unset) | BaseWorkflow.execute() — shadow target |
+| shadow_mode_enabled | SHADOW_MODE_ENABLED | False | not read by core (E2A-092): for your own shadow trials |
+| shadow_target_pipeline | SHADOW_TARGET_PIPELINE | (unset) | not read by core (E2A-092): for your own shadow trials |
 | prompt_store_url | PROMPT_STORE_URL | (unset) | BasePromptRegistry.get_prompt() |
 | default_version | PROMPT_DEFAULT_VERSION | 'latest' | BasePromptRegistry.get_prompt() |
 | deployment_strategy | DEPLOYMENT_STRATEGY | 'BLUE_GREEN' | BasePipeline._execute_deployment_rollout() |
@@ -271,7 +271,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
 | cache_fill_timeout_seconds | CACHE_FILL_TIMEOUT_SECONDS | 5.0 | BaseCacheStore.get_or_load() — follower wait for the in-flight fill |
-| cache_fill_on_timeout | CACHE_FILL_ON_TIMEOUT | 'load' | BaseCacheStore.get_or_load() — follower policy on fill timeout: load | stale | raise |
+| cache_fill_on_timeout | CACHE_FILL_ON_TIMEOUT | 'load' | BaseCacheStore.get_or_load() — follower policy on fill timeout: load \| stale \| raise |
 
 ### Build (AI-DLC)
 
