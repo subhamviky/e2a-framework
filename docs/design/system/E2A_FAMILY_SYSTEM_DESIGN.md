@@ -14,7 +14,7 @@
 | Document type | System Design Document (cross-framework HLD + interface contracts) |
 | Author | Subham Gupta, Principal Platform Architect |
 | Source baseline | `subhamviky/e2a-framework` `v1.2.0` (`reference/`); `subhamviky/a2c-framework` `v1.2.0`; baseline of the v1.1 sections: e2a-framework @ db49af1, a2c-framework @ 0caa2ac |
-| Date | 21 December 2026 (changes after the build; concrete-agent evidence status); 21 November 2026 (X-9 resolved: E2A v1.9.0 and v1.9.1, A2C v1.6.0; E2A v1.2.0 and A2C v1.2.0 on 13 November 2026; baseline 7 November 2026) |
+| Date | 29 December 2026 (E2A v1.28.0: read against the code again); 21 December 2026 (changes after the build; concrete-agent evidence status); 21 November 2026 (X-9 resolved: E2A v1.9.0 and v1.9.1, A2C v1.6.0; E2A v1.2.0 and A2C v1.2.0 on 13 November 2026; baseline 7 November 2026) |
 | Status | Baseline system design; cross-framework behaviour verified by an integration test over the real modules |
 
 ## Current implementation and release context
@@ -58,8 +58,8 @@ This document makes that space explicit.
 | Source | Role |
 |---|---|
 | Per-framework design documents (E2A, CQRS, AI-DLC, P0, G2C, A2C) | Internal contracts; this document does not repeat them. |
-| `e2a-framework/reference`, branch `fix/aidlc-cross-framework` | E2A core, CQRS, AI-DLC orchestrator. |
-| `a2c-framework` branch `fix/g2c-p0-a2c-contracts` | P0, G2C, A2C, `a2c_concurrency`. |
+| `e2a-framework/reference` | E2A core, CQRS, AI-DLC orchestrator. |
+| `a2c-framework` | P0, G2C, A2C, `a2c_concurrency`. |
 | `smoke_test_aidlc_integration.py` and the probes in Section 13 | Evidence for cross-framework behaviour. |
 
 Statements about behaviour across boundaries are verified by the integration test or a reproduction unless marked **derived** (follows from the published contracts but cannot be reproduced with reference hooks that perform no side effect).
@@ -199,7 +199,7 @@ Two shapes are supported by the code. **In-process** composition imports the G2C
 
 | # | Step | Claim taken | Typed outcomes | Settled by |
 |---|---|---|---|---|
-| 1 | AI-DLC governance gate, claim, admission | build key (tenant) | `SKIPPED_IDEMPOTENT`, `SKIPPED_IN_PROGRESS`, `REJECTED_CONFLICT`, `REJECTED_OVERLOAD` | AI-DLC, in `finally` |
+| 1 | AI-DLC governance gate, claim, admission | build key (tenant) | `REJECTED_INVALID`, `AWAITING_APPROVAL`, `SKIPPED_IDEMPOTENT`, `SKIPPED_IN_PROGRESS`, `REJECTED_CONFLICT`, `RECOVERY_REQUIRED`, `FAILED_FINAL`, `REJECTED_OVERLOAD` | AI-DLC, in `finally` |
 | 2 | Phase A: `DeveloperPlatformWorkflow.generate()` | `g2c:<generator_key>` | `replay`, `in_progress`, `conflict`, `critic_threshold_not_met`, `scaffold_failed`, … | `BaseGeneratorAgent` |
 | 2a | Abstract base (shared per tenant) | `g2c:<base key>` | as above | abstract generator |
 | 2b | P0 inline | `p0:<scaffold_key>` | `replay`, `in_progress`, `conflict`, `recovery_required`, `failed_final` | `bootstrap()` |
@@ -223,11 +223,11 @@ Each inner claim is independent: a retried build re-enters step 2, where G2C rep
 | everything in `harness` | `harness` (copied) |
 | prompt fields (`user_prompt`, …) | `prompt` (merged over the harness) |
 | `scaffold` | `context` |
-| `tenant_id` | the build's `tenant_id` (unless the harness sets one) |
+| `tenant_id` | the build's `tenant_id`; a panel that names another tenant makes the request `REJECTED_INVALID` (E2A v1.22.0) |
 | `deadline_ms` | the build deadline's remaining milliseconds |
 | `config['a2c']` | built from `a2c_sdlc` (`enabled`, `project_type`, `mandatory_nfrs`, `target_cloud`) |
 
-`config['artifact_registry']` is an adapter over the build's `artifact_store`, so G2C records its references in the build's ownership records. A request that enables A2C must use an inherited generator; otherwise it is `REJECTED_INVALID` before the claim. AI-DLC reads back `success`, `generator_key`, `scaffold_result.dev_request`, `abstract_class_path`, `abstract_class_generated_fresh` from the flat `GeneratorResult`.
+`config['artifact_registry']` is an adapter over the build's `artifact_store`, so G2C records its references in the build's ownership records. A request that enables A2C must use an inherited generator, and `config['static_pipeline']` must implement its three checks (E2A v1.23.0); otherwise it is `REJECTED_INVALID` before the claim. AI-DLC reads back `success`, `generator_key`, `scaffold_result.dev_request`, `abstract_class_path`, `abstract_class_generated_fresh` from the flat `GeneratorResult`.
 
 ### 7.2 G2C → P0
 
@@ -324,16 +324,18 @@ Settled results are stored as deep copies, so a caller that enriches a returned 
 | Inner outcome | `phase_reached` | Saga action (AI-DLC) |
 |---|---|---|
 | G2C `generated` | `G2C_P0_DONE` | — |
-| G2C any failure, P0 failure (`scaffold_failed`) | `FAILED_G2C_P0` | Delete the scaffold only if P0 did not succeed; delete the inherited class; release the base reference |
+| G2C any failure, P0 failure (`scaffold_failed`) | `FAILED_G2C_P0` | Delete the scaffold and the inherited class only if this run reports them as its own failed work (E2A v1.22.0); release the base reference |
 | A2C requested but impossible | `REJECTED_INVALID` (before the claim) | none |
 | No `dev_request`, or invalid `dev_request` | `FAILED_A2C` | As below |
 | A2C `GENERATED` | `A2C_DONE` | — |
-| A2C errors (`AGENT_FAILED`, `CRITIC_THRESHOLD_NOT_MET`, `ARTIFACT_CONFLICT`) | `FAILED_A2C` | Delete A2C artifacts, revert branch, release the base reference |
+| A2C errors (`AGENT_FAILED`, `CRITIC_THRESHOLD_NOT_MET`, `ARTIFACT_CONFLICT`) | `FAILED_A2C` | Delete A2C artifacts and revert the branch, unless A2C did nothing in this run; release the base reference |
 | Phase C failure after `A2C_DONE` | `A2C_DONE` | Revert the A2C commit, release the base reference |
 | Phase C failure after `G2C_P0_DONE` | `G2C_P0_DONE` | Release the base reference; keep scaffold and classes |
 | Exception before Phase A completes | `QUEUED` | As `FAILED_G2C_P0` |
 
 Compensation never deletes an output whose producing claim settled `SUCCEEDED`. Deleting an orphaned abstract class is opt-in (`compensation_delete_orphan_abstract`) and allowed only to the build whose G2C key created it fresh, after the last reference is released; afterwards, any replay of that base returns `recovery_required` rather than a missing path.
+
+The reference compensator deletes nothing: a project implements the hooks, and until then the result says `..._not_implemented` (E2A v1.23.0). If the clean-up itself fails, the build claim becomes `UNKNOWN` and a person settles it (E2A v1.22.0).
 
 Settlement and compensation are separate mechanisms: each framework settles its own claim (retryable, final, or `UNKNOWN` after a side effect), and AI-DLC compensates by phase. Section 14 lists where the two disagree.
 
@@ -380,9 +382,9 @@ Tenant isolation rests on `tenant_id` reaching every claim and every gateway cal
 
 | Evidence | Result |
 |---|---|
-| `smoke_test_aidlc_integration.py` (15 checks) | AI-DLC over the real G2C, P0 and A2C: flat result; P0 inline without claim collision; A2C writes six artifacts; `E2A_VERIFIED`; tenant given only on the build request reaches G2C, P0 and A2C; one ownership record under G2C's key; `aidlc:` build claim; A2C works on a copy; abstract-only harness with A2C → `REJECTED_INVALID`; Phase C failure keeps the scaffold; opt-in deletion of the creator's orphaned base; retry replays truthfully; a new project gets `recovery_required` for the deleted base. |
+| `smoke_test_aidlc_integration.py` (18 checks) | AI-DLC over the real G2C, P0 and A2C: flat result; P0 inline without claim collision; A2C writes six artifacts; `E2A_VERIFIED`; tenant given only on the build request reaches G2C, P0 and A2C; one ownership record under G2C's key; `aidlc:` build claim; A2C works on a copy; abstract-only harness with A2C → `REJECTED_INVALID`; Phase C failure keeps the scaffold; opt-in deletion of the creator's orphaned base; retry replays truthfully; a new project gets `recovery_required` for the deleted base. |
 | `smoke_test_a2c.py` (P0 → A2C part) | `BootstrapAndGenerateWorkflow` validates and runs `SDLCWorkflow`; artifacts land in the workspace. |
-| Per-framework suites | `e2a-framework`: AI-DLC (26), concurrency (48), CQRS (9), LLM service (37), multimodal (6). `a2c-framework`: P0/G2C concurrency (55), G2C contract (35), A2C (25). All passing. |
+| Per-framework suites | `e2a-framework`: AI-DLC (33), concurrency (48), CQRS (9), LLM service (37), multimodal (9). `a2c-framework` (at the end of December 2026): P0/G2C concurrency (55), G2C contract (55), A2C (42). All passing. |
 | Reproduction X-1 (fixed) | `a2c_sdlc.enabled`, abstract-only harness → was `E2A_VERIFIED` with A2C never run; now `REJECTED_INVALID`. |
 | Reproduction X-2 (fixed) | `tenant_id` only at the top of the AI-DLC request with a gateway → Phase A failed ("tenant_id is required when generating through llm_service"); now the build is verified. |
 | Reproduction (fixed) | Before namespacing, P0's claim inside a real build returned `CONFLICT`; before deep copies, a replay returned A2C's later edits. |
@@ -391,7 +393,7 @@ All evidence uses in-memory stores and a gateway test double.
 
 ## 14. Cross-Framework Gaps and Design Observations
 
-Fixed on the current branches: the missing `a2c_concurrency` module; `DeveloperPlatformWorkflow` constructor and result shape; the missing `a2c_base`; the P0/AI-DLC claim collision; replay aliasing; and, in the AI-DLC orchestrator, X-1 (silent Phase B skip), X-2 (tenant and deadline not carried into Phase A), X-3 (no validation before Phase B), X-4 (unprefixed build key), X-5 (two ownership registries), X-6 (compensation vs replay), X-8 (A2C enriching the build's `dev_request`) and X-11 (no compensation after `G2C_P0_DONE`); X-7 is fixed when the build has a deadline. The orchestrator's earlier orphan rule, which let any build releasing the last reference delete a base it did not create, is replaced by the creator-only rule.
+Fixed: the missing `a2c_concurrency` module; `DeveloperPlatformWorkflow` constructor and result shape; the missing `a2c_base`; the P0/AI-DLC claim collision; replay aliasing; and, in the AI-DLC orchestrator, X-1 (silent Phase B skip), X-2 (tenant and deadline not carried into Phase A), X-3 (no validation before Phase B), X-4 (unprefixed build key), X-5 (two ownership registries), X-6 (compensation vs replay), X-8 (A2C enriching the build's `dev_request`) and X-11 (no compensation after `G2C_P0_DONE`); X-7 is fixed when the build has a deadline. The orchestrator's earlier orphan rule, which let any build releasing the last reference delete a base it did not create, is replaced by the creator-only rule.
 
 **Table 9 — Remaining cross-framework gaps**
 

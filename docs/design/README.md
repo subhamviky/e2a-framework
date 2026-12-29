@@ -30,7 +30,7 @@ The P0, G2C and A2C documents are in the `a2c-framework` repository under `docs/
 
 The PDFs are built from the present Markdown (v1.28.0).
 
-All four are aligned to E2A v1.2.0 (docs release v1.2.1); the core document's Section 15 summarises what v1.2 changed. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline. Render with `dot -Tpng -Gdpi=220 diagrams/<name>.dot -o images/<name>.png` and `java -jar plantuml.jar -tpng -o ../images diagrams/<name>.puml`.
+All four were read against the code of v1.28.0. Their numbered sections keep the structure of v1.2.0, and a change stands where it applies, with its release; the core document's Section 15 summarises v1.2 and what came after. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline. Render with `dot -Tpng -Gdpi=220 diagrams/<name>.dot -o images/<name>.png` and `java -jar plantuml.jar -tpng -o ../images diagrams/<name>.puml`.
 
 The Python files in `reference/` (the `e2a` package) remain the reference for line-level detail.
 

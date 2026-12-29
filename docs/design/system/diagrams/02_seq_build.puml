@@ -7,8 +7,9 @@ participant "G2C inherited\ngenerator" as G
 participant "P0" as P
 participant "A2C\nSDLCWorkflow" as A
 participant "Phase C\nBasePipeline" as C
+O -> O : request check · governance gate
 O -> S : claim build key (tenant)
-O -> O : governance gate · admission
+O -> O : admission
 == Phase A — class file and workspace ==
 O -> G : DeveloperPlatformWorkflow(config).generate(GeneratorRequest + scaffold)
 G -> S : claim g2c:<generator_key>
@@ -27,6 +28,6 @@ A -> S : complete
 A --> O : DevRequest{critic_report, artifacts}
 == Phase C — verification ==
 O -> C : run_pipeline(workspace)
-C --> O : report
+C --> O : report (its secret scan reads\nonly the files of this build)
 O -> S : complete(build) → E2A_VERIFIED
 @enduml

@@ -2,6 +2,48 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## v1.28.0 • Every text is screened, parsed output is masked, and a model call is counted once
+
+`e2a-framework` 1.28.0 and e2a-java 1.25.0. `e2a-adapters` stays at 1.17.0: its code did not change. **Several checks are stricter, and some reports will show lower numbers. Read "To upgrade" first.**
+
+**Security**
+
+- **The classifier reads every text of a request (E2A-088). Behaviour change.** `ManagedGuardrailStage` sent only `query`. Now it sends every text of the state, nested ones and the chat history too, as `FirewallStage` does since v1.24.0. Name exceptions with the new setting `guardrail_trusted_fields` (`GUARDRAIL_TRUSTED_FIELDS`). Masked text still replaces only the fields in `guardrail_fields`. Each different text is one call of the classifier; texts without a letter are not sent.
+- **Java: the firewall reads every text too (E2A-086). Behaviour change.** `FirewallStage` searched only the fields it was given. Name exceptions with the new fourth argument `trustedFields`. The maximum length still applies only to `fields`. An object that cannot be read as text is refused, unless its field is trusted.
+- **Parsed output is masked (E2A-091). Behaviour change.** The data-loss filter masked `text` but not `structured_output`. Now it masks the texts in it, nested ones too, and in `schema_errors`. Field names and numbers stay. A normal call checks the schema before masking.
+- **New: `gateway_user()` (E2A-090).** A gateway tool with `require_user` was always refused inside a governed workflow, because the user's token had no way in. Now: `with gateway_user(token, tenant_id='acme'): workflow.execute(...)`. Only a tool that declares `sends_user_token = True` gets the token, and only for that tenant. It is in no state, setting, log, span, checkpoint, claim or trajectory. Without it the tool refuses, as before.
+
+**Model calls**
+
+- **A call that another model answered is counted once (E2A-085). Behaviour change.** With `model_routes`, tokens and cost were recorded twice, and `cost_usd` had the price of the first model. Now there is one record, with the model that answered, its price, and `e2a.fallback_from`.
+- **A failed stream is recorded (E2A-093). Behaviour change.** `record_inference` gets one record with the status `FAILED` or `REFUSED`, as for a failed normal call. A stream that its reader closes is not a failure.
+- **A semantic cache hit costs an agent no tokens (E2A-096). Behaviour change.** The result of a hit has no `usage` and no `cost_usd` any more, and `metadata.tokens_used` is 0.
+- **Java: a missing hook is named before the model is called (E2A-087). Behaviour change.** An agent with a model step needs `evaluateOutput` and `fallback`. Without one of them the run failed after the model was paid for, or only on the first low score.
+
+**Build pipeline and test store**
+
+- **A refused claim is not retryable (E2A-094). Behaviour change.** `REJECTED_CONFLICT`, `FAILED_FINAL` and `RECOVERY_REQUIRED` now say `retryable: False`: the same request gets the same answer again, after `RECOVERY_REQUIRED` until somebody settles the claim. The project's claim is still released when the default clean-up deleted nothing; `compensation.actions` says so.
+- **The secret scan of Phase C reads only the files of the build (E2A-095). Behaviour change.** It read `src` of the folder that the service runs in. Now it reads what Phase A reports: `project_root`, `generated_files` and `abstract_class_path`. `secret_scan_paths: []` still turns it off; other values have no effect in this pipeline.
+- **`InMemoryTransactionalStore` keeps rows per table (E2A-089). Behaviour change.** It ignored `table_or_collection_name`. Without a name the table is `default`, as in the cloud adapters.
+
+**Documents (E2A-092)**
+
+- The playbook promised a latency limit and a log entry of `retrieve()`. Neither exists.
+- The list of settings now says "not read by core" where that is so, for example for `approved_agents`, `approved_tools` and `max_tokens`. These settings alone protect nothing; use `tool_policy`, `allowed_tools` and `max_token_budget`.
+- The design documents were read against the code and corrected.
+
+**To upgrade:**
+
+1. With a `ManagedGuardrailStage`: expect more calls of the classifier. Put long texts of your own, such as policies, into `guardrail_trusted_fields`.
+2. Java: if a field may contain such sentences on purpose, trust it by name: `new FirewallStage(patterns, maxLength, fields, List.of("policy_text"))`. Implement `fallback` in every agent that calls a model.
+3. Reports with `model_routes` show fewer tokens and less cost, because they were counted twice. Alerts on failed model calls now see failed streams.
+4. Code that reads `usage` or `cost_usd` from a cache hit: both can be missing.
+5. Tests with `InMemoryTransactionalStore`: read a row with the same `table_or_collection_name` that wrote it.
+
+Nothing of this was tried in a real cloud account. The tests use in-memory stand-ins.
+
+Tests: `tests/test_v1280.py`; Java: `FirewallStageTest`, `ModelHooksTest`.
+
 ## v1.27.0 • Chats with memory, and approvals that end
 
 `e2a-framework` 1.27.0 and `e2a-adapters` 1.17.0. e2a-java stays at 1.24.0. Existing code runs unchanged: everything here is new or off by default.

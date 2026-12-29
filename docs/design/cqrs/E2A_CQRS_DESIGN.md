@@ -876,7 +876,7 @@ class OrderOrchestrator(BaseOrchestrator):
 
 ## 14. Verification
 
-Tests below run against the in-memory doubles in `e2a_inmemory_adapters.py`. The approval path is in `tests/test_cqrs_governance.py` and `tests/test_v1270.py`. Rows marked *runtime* need the consumer runtime or a load environment and are not claimed as passed by the scaffold.
+Tests below run against the in-memory doubles in `e2a_inmemory_adapters.py`. The approval path is in `tests/test_v1220.py` and `tests/test_v1270.py`. Rows marked *runtime* need the consumer runtime or a load environment and are not claimed as passed by the scaffold.
 
 **Table 34 — Race and saturation test matrix**
 
