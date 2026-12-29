@@ -7,14 +7,14 @@ participant "Semantic router" as SR
 participant "Selected agent" as A
 participant "BaseLLMAgentService" as L
 C -> W : execute(state{query, intent?}, config, intent_score)
-W -> W : _build_workflow() → LangGraph StateGraph\n_validate_workflow(): required nodes present
-note right of SR : the router populates intent / intent_score\nwhen the graph runs (classify_intent node);\nexecute() itself routes via _get_agent()
+W -> W : _build_workflow() → Steps with one Route\n_validate_workflow(): Steps, known node names
+note right of SR : the caller classifies first and passes\nintent (state) and intent_score;\na tool call without a score goes to the fallback
 W -> W : claim only for MCP_TOOL_CALL / API_TOOL_CALL\nwith score ≥ min_confidence
 W -> W : _get_agent(intent, intent_score)
 alt RAG_GROUNDED
-  W -> A : RAGAgent.run(): retrieve → ground → infer\n_evaluate_output = rag_pipeline._evaluate_answer()
+  W -> A : RAGAgent.run(): retrieve → ground → infer\n_evaluate_output = rag_pipeline.evaluate_answer()
 else MCP_TOOL_CALL / API_TOOL_CALL
-  W -> A : MCPToolAgent / APIToolAgent.run():\n_apply_policy runs the tool on the bridge loop;\nconfidence = physical_success
+  W -> A : MCPToolAgent / APIToolAgent.run():\n_act runs the tool once, on the bridge loop;\nconfidence = physical_success
 else LLM_ONLY
   W -> A : GenericLLMOnlyAgent.run(): detect modality →\ntranscribe / extract / pass image → infer
 else unknown intent or score < min_confidence

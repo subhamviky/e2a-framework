@@ -19,6 +19,7 @@ class AIDLCPipelineResult <<TypedDict>> {
   build_key : str
   generator_key : str  «deprecated alias»
   correlation_id : str
+  tenant_id : str
   phase_reached : str
   generator_result : dict  «G2C GeneratorResult»
   dev_request : dict
@@ -29,6 +30,10 @@ class AIDLCPipelineResult <<TypedDict>> {
   trace_id : str
   latency_ms : float
   errors : List[str]
+  retryable : bool
+  failure : dict  «error, retryable»
+  compensation : dict  «phase_compensated, actions»
+  files_may_remain : List[str]  «not deleted»
 }
 class PipelineStateRecord <<TypedDict>> {
   correlation_id : str

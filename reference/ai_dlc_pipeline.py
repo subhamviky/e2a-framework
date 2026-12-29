@@ -18,6 +18,7 @@ import time
 import hashlib
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 
 from e2a_base import (BasePipeline, DehydrationInterrupt, PhysicalOutcome, resolve_config, ClaimStatus, BaseIdempotencyStore,
@@ -93,6 +94,8 @@ class AIDLCPipelineResult(TypedDict, total=False):
     errors: List[str]
     retryable: bool             # E2A v1.9.1: on a failure, whether resending the same request can pass
     failure: dict               # E2A v1.9.1: {error, retryable} of the exception that ended the build
+    compensation: dict          # {phase_compensated, actions}: what the clean-up did after a failure
+    files_may_remain: List[str] # v1.28.0 (E2A-099): written by this failed build, and not deleted by the clean-up
 
 
 class PipelineStateRecord(TypedDict, total=False):
@@ -301,6 +304,10 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status != ClaimStatus.IN_PROGRESS:
+                        # v1.28.0 (E2A-094): the same request gets this answer again; RECOVERY_REQUIRED
+                        # until somebody has settled the claim
+                        result['retryable'] = False
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -416,7 +423,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -454,6 +462,9 @@ class AIDLCPipelineOrchestrator:
                 # v1.22.0 (E2A-040): only a run that started Phase A may have something to undo. A refused
                 # request must not touch the project that an earlier build finished
                 clean = self.__trigger_compensation(result, config, correlation_id=correlation_id)
+                if result.get('files_may_remain'):       # v1.28.0 (E2A-099)
+                    self._log(message_log, correlation_id, 'WARN', 'pipeline_files_may_remain',
+                              files=result['files_may_remain'])
             if owned:      # settle AFTER compensation, so the key is never claimable mid-cleanup
                 kw = dict(config=config, tenant_id=tenant_id, owner=correlation_id)
                 if result['success']:
@@ -537,6 +548,30 @@ class AIDLCPipelineOrchestrator:
         if missing:
             return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
         return None
+
+    def __scan_paths(self, result, config) -> List[str]:
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A and A2C report for
+        this build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the
+        build. The project folder is read without the folders of _NOT_WRITTEN at its top, and without following a
+        link to a folder. What was therefore not read, and a scan that finds no file at all, is a WARN entry."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        made = result.get('generator_result') or {}
+        root = (made.get('scaffold_result') or {}).get('project_root')
+        found, unread = {}, []                           # resolved path -> path, so that each file is read once
+        for name in (root, *(made.get('generated_files') or ()), made.get('abstract_class_path'), *_a2c_files(result)):
+            if name:
+                files, missed = _files_below(Path(name), _NOT_WRITTEN if name == root else frozenset())
+                unread += missed
+                for path in files:
+                    found.setdefault(path.resolve(), str(path))
+        warn = lambda event, **more: self._log(result['message_log'], result['correlation_id'], 'WARN', event, **more)
+        if unread:
+            warn('secret_scan_not_read', folders=sorted(set(unread)))
+        if not any(path.is_file() for path in found):
+            warn('secret_scan_read_nothing', detail='no reported file is on this machine; implement '
+                 '_run_static_security_scans() for the place where they are')
+        return list(found.values())
 
     def __trigger_compensation(self, result, config, correlation_id=None):
         """Undo what this run wrote. False when the clean-up itself failed (v1.22.0, E2A-055): the caller
@@ -630,6 +665,50 @@ def _unfinished_phase_b(sdlc_result) -> Optional[str]:
     return None
 
 
+# folders at the top of a project that hold installed packages, history or build output, not what a build wrote
+_NOT_WRITTEN = frozenset({'.venv', 'venv', 'node_modules', '.git', 'target', '__pycache__'})
+
+
+def _files_below(path: Path, skip=frozenset()) -> tuple:
+    """(files, folders that were not read). The path itself, or for a folder its files, without the folders named in
+    `skip` at its top. A link to a folder is not followed: it is one that was not read, unless its target is read
+    anyway. So is a folder that cannot be opened."""
+    if not path.is_dir():
+        return [path], []
+    top, files, unread = path.resolve(), [], []
+    for folder, below, names in os.walk(path, onerror=lambda e: unread.append(str(e.filename))):
+        if Path(folder) == path:
+            below[:] = [name for name in below if name not in skip]
+        for link in (Path(folder) / name for name in below):
+            if link.is_symlink():
+                target = link.resolve()
+                inside = target.relative_to(top).parts if target.is_relative_to(top) else None
+                if inside is None or (inside and inside[0] in skip):
+                    unread.append(str(link))
+        files += [Path(folder) / name for name in names]
+    return sorted(files), unread
+
+
+def _flat(*lists) -> List[str]:
+    return list(dict.fromkeys(name for names in lists for name in names))
+
+
+def _a2c_files(result) -> List[str]:
+    """The files that A2C reports as written in this run, with the project's folder."""
+    done = result.get('sdlc_result') or {}
+    if done.get('status') == 'REPLAYED':         # an earlier run wrote them
+        return []
+    root = (result.get('dev_request') or {}).get('project_root')
+    names = done.get('artifacts') or (done.get('response') or {}).get('artifacts') or ()
+    return [str(Path(root) / name) if root else str(name) for name in names]
+
+
+def _left_text(fields) -> str:
+    """The end of a dead-letter line: the files that may remain, if there are any."""
+    left = fields.get('files_may_remain')
+    return f' files_may_remain={left}' if left else ''
+
+
 class AIDLCSagaCompensator:
     """PRIMARY class — compensate() is the single public entry point.
     Scoped so it only ever reverts artifacts this specific build produced.
@@ -645,14 +724,17 @@ class AIDLCSagaCompensator:
 
     The five hooks that delete or revert know nothing of the project's storage: a project
     implements them. Until then the report says ..._not_implemented, and the files are still
-    there (v1.23.0, E2A-017)."""
+    there (v1.23.0, E2A-017). result['files_may_remain'] and the dead-letter entry of the clean-up then
+    name them (v1.28.0, E2A-099), also when a hook fails. Outputs that the rule above keeps are not named."""
 
     def compensate(self, result: 'AIDLCPipelineResult', config: Dict[str, Any] = None,
                     correlation_id: str = None, **kwargs) -> Dict[str, Any]:
         config = config or {}
         phase = result.get('phase_reached', 'QUEUED')
         gr = result.get('generator_result') or {}
-        actions: List[str] = []
+        key = result.get('build_key')
+        steps: List[tuple] = []                  # (hook, the files that it should delete)
+        unreported: List[str] = []               # what no hook knows of either
 
         if phase in ('QUEUED', 'FAILED_G2C_P0'):
             # Delete only what no settled claim vouches for: a scaffold whose
@@ -662,32 +744,51 @@ class AIDLCSagaCompensator:
             # reports as its own failed work: a claim that somebody else holds is not ours to clean up.
             scaffold = gr.get('scaffold_result')
             if scaffold and not scaffold.get('success') and scaffold.get('status') not in _NOT_OURS:
-                actions.append(self._delete_scaffold(result, config))
+                root = scaffold.get('project_root')
+                steps.append((self._delete_scaffold, [root or f'the scaffold of {key} (no path was reported)']))
             if gr.get('generated_files') and not gr.get('replayed') and gr.get('status') not in _NOT_OURS:
-                actions.append(self._delete_inherited_class(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+                steps.append((self._delete_inherited_class,
+                              [f for f in gr['generated_files'] if f != gr.get('abstract_class_path')]))
+            if not gr:
+                unreported.append(f'files of {key} (Phase A stopped without a report)')
 
         elif phase == 'G2C_P0_DONE':
             # Phase C failed with no Phase B: scaffold and classes are valid,
             # replayable outputs — keep them; release this build's reference.
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            if result.get('dev_request') and 'sdlc_result' not in result:
+                unreported.append(f"files of A2C in {result['dev_request'].get('project_root') or key} "
+                                  '(Phase B stopped without a report)')
 
         elif phase == 'FAILED_A2C':
             # Scaffold + G2C classes are valid on their own — keep them.
             # Only the A2C-generated Terraform/CI-CD/business-logic files
             # and the ephemeral Git branch are reverted.
             if result.get('a2c_wrote', True):    # v1.22.0: not the files of the run that holds A2C's claim
-                actions.append(self._delete_a2c_artifacts(result, config))
-                actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+                steps += [(self._delete_a2c_artifacts, _a2c_files(result)), (self._revert_git_branch, [])]
 
         elif phase == 'A2C_DONE':
             # Phase C (static verification) failed after A2C succeeded —
             # revert only the staged A2C commit; scaffold and classes stand.
-            actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            steps.append((self._revert_git_branch, _a2c_files(result)))
 
-        self._route_to_dlq(result, config, correlation_id=correlation_id)
+        if phase in ('QUEUED', 'FAILED_G2C_P0', 'G2C_P0_DONE', 'FAILED_A2C', 'A2C_DONE'):
+            shared = gr.get('abstract_class_path') if config.get('compensation_delete_orphan_abstract') else None
+            steps.append((self._delete_abstract_class_if_orphaned, [shared] if shared else []))
+
+        # Every file is named before the first hook runs, and taken out when its hook has dealt with it:
+        # so the list is right also when a hook fails.
+        actions: List[str] = []
+        pending = [[str(f) for f in files] for _, files in steps]
+        try:
+            for i, (hook, _) in enumerate(steps):
+                actions.append(hook(result, config))
+                if not str(actions[-1]).endswith('_not_implemented'):
+                    pending[i] = []
+        finally:
+            left = _flat(unreported, *pending)
+            if left:
+                result['files_may_remain'] = left
+            self._route_to_dlq(result, config, correlation_id=correlation_id)
         return {'phase_compensated': phase, 'actions': actions}
 
     def _delete_scaffold(self, result, config) -> str:
@@ -742,4 +843,4 @@ class AIDLCSagaCompensator:
     def _route_to_dlq(self, result, config, **kwargs) -> None:
         queue_url = resolve_config('dlq_queue_url', config)
         if queue_url:
-            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}")
+            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}" + _left_text(result))

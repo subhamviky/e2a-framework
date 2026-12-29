@@ -35,6 +35,7 @@ note right of ConcurrencyConflict
 end note
 note right of DET
   never retried by ResiliencePolicy;
-  workflow-level -> FAILED_FINAL
+  workflow -> FAILED_FINAL
+  (rule: e2a.is_retryable)
 end note
 @enduml

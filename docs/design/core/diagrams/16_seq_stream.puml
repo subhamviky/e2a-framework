@@ -6,7 +6,7 @@ participant "BaseLLMAgentService" as L
 participant "Provider stream\n_dispatch_upstream_stream" as U
 C -> L : async for chunk in process_inference_stream(...)
 L -> L : same admission: sanitise, context budget,\npermit (held for the whole stream), quota
-L -> U : open stream
+L -> U : open stream\n(retried until the first piece is shown)
 loop each provider chunk
   U --> L : chunk
   L -> L : buf = redact(buf + chunk)\nrelease all but the last dlp_holdback_chars
@@ -15,6 +15,9 @@ loop each provider chunk
 end
 L -> L : redact and flush remaining buffer
 L --> C : tail
+opt include_result
+  L --> C : one dict: text, parsed output (masked),\ntool calls, usage, cost
+end
 L -> L : finally: settle quota (≈ chars/4 used),\nlog llm_stream_complete, release permit
-note over L : failure → failed_keys + _handle_error, then RE-RAISED\n(no payload exists to carry a FAILED status)
+note over L : failure → failed_keys + _handle_error +\nrecord_inference (FAILED or REFUSED), then RE-RAISED\n(no payload exists to carry a FAILED status)
 @enduml

@@ -13,6 +13,7 @@ package "e2a_base.py — shared ports and values" {
   abstract class BaseIdempotencyStore <<port>>
   abstract class BaseTransactionalStore <<port>>
   abstract class BaseCacheStore <<port>>
+  abstract class BaseCheckpointStore <<port>>
   class Deadline <<value>>
   class "resolve_config()" as RC <<function>>
 }
@@ -21,6 +22,7 @@ BaseValidationService -[hidden]-> BaseOrchestrator
 BaseOrchestrator ..> BaseGovernanceFramework : governance_engine\nenforce_governance_gate()
 BaseOrchestrator ..> BaseObservability : observability_engine\nrecord_telemetry()
 BaseOrchestrator ..> BaseIdempotencyStore : idempotency_store\nclaim / complete / fail
+BaseOrchestrator ..> BaseCheckpointStore : checkpoint_store\nsave / load / decide
 BaseOrchestrator --> BaseCommandService
 BaseOrchestrator --> BaseQueryService
 BaseCommandService ..> BaseTransactionalStore : transactional_store\nput_if_version()

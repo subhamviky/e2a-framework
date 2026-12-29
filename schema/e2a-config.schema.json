@@ -211,7 +211,16 @@
       "default": [
         "query"
       ],
-      "used_by": "v1.6.1: ManagedGuardrailStage \u2014 state fields the classifier screens",
+      "used_by": "v1.6.1: ManagedGuardrailStage \u2014 state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened)",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "guardrail_trusted_fields",
+      "type": "array",
+      "group": "Governance",
+      "env": "GUARDRAIL_TRUSTED_FIELDS",
+      "default": [],
+      "used_by": "v1.28.0: ManagedGuardrailStage \u2014 state fields that are not screened, with everything below them, e.g. [\"policy_text\", \"mail.signature\"]",
       "registered_by": "e2a"
     },
     {
@@ -485,7 +494,7 @@
       "group": "Common",
       "env": "IDEMPOTENCY_STORE_URL",
       "default": null,
-      "used_by": "BaseWorkflow.__resolve_idempotency()",
+      "used_by": "not read by core (E2A-092): for your own store adapter",
       "registered_by": "e2a"
     },
     {
@@ -494,7 +503,7 @@
       "group": "Common",
       "env": "IDEMPOTENCY_TTL_SECONDS",
       "default": 86400,
-      "used_by": "__lookup_idempotency_store()",
+      "used_by": "BaseWorkflow / BaseOrchestrator \u2014 claim(ttl_seconds=...): how long a key is kept",
       "registered_by": "e2a"
     },
     {
@@ -503,7 +512,7 @@
       "group": "Common",
       "env": "TENANT_ROUTING_MAP",
       "default": {},
-      "used_by": "get_endpoint() \u2014 per-tenant overrides",
+      "used_by": "RestToolService._get_endpoint() \u2014 per-tenant overrides",
       "registered_by": "e2a"
     },
     {
@@ -593,12 +602,21 @@
       "registered_by": "e2a"
     },
     {
+      "key": "max_requests_per_window",
+      "type": "number",
+      "group": "Governance",
+      "env": null,
+      "default": null,
+      "used_by": "CQRS BaseGovernanceFramework \u2014 a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window",
+      "registered_by": "e2a"
+    },
+    {
       "key": "schema_registry",
       "type": "object",
       "group": "Validation",
       "env": "VALIDATION_SCHEMA_REGISTRY_PATH",
       "default": {},
-      "used_by": "BaseValidationService validators",
+      "used_by": "not read by core (E2A-092): for your own validators; core takes validator_registry",
       "registered_by": "e2a"
     },
     {
@@ -625,7 +643,7 @@
       "group": "Agents",
       "env": "MAX_LATENCY",
       "default": 2.0,
-      "used_by": "BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() \u2014 latency SLO, NFRViolationError on breach",
+      "used_by": "BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call",
       "registered_by": "e2a",
       "scoped_defaults": {
         "BaseToolService": 5.0,
@@ -638,7 +656,7 @@
       "group": "Agents",
       "env": "MAX_TOKENS",
       "default": 5000,
-      "used_by": "BaseAgent.run() \u2014 token budget per call/workflow",
+      "used_by": "not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens",
       "registered_by": "e2a"
     },
     {
@@ -665,7 +683,7 @@
       "group": "Governance",
       "env": "APPROVED_AGENTS",
       "default": [],
-      "used_by": "BaseAgent.run() \u2014 agent_name must be listed",
+      "used_by": "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy",
       "registered_by": "e2a"
     },
     {
@@ -674,7 +692,7 @@
       "group": "Governance",
       "env": "APPROVED_MODELS",
       "default": [],
-      "used_by": "BaseRAGPipeline \u2014 embedding / reranker model allow-list",
+      "used_by": "not read by core (E2A-092): for your own hook",
       "registered_by": "e2a"
     },
     {
@@ -683,7 +701,7 @@
       "group": "Governance",
       "env": "APPROVED_TOOLS",
       "default": [],
-      "used_by": "BaseToolService \u2014 tool_name must be listed",
+      "used_by": "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools",
       "registered_by": "e2a"
     },
     {
@@ -988,7 +1006,7 @@
       "group": "RAG",
       "env": "EMBEDDING_MODEL",
       "default": "amazon.titan-embed-text-v1",
-      "used_by": "BaseRAGPipeline.__embed()",
+      "used_by": "not read by core (E2A-092): the pipeline uses its embedding_model object",
       "registered_by": "e2a"
     },
     {
@@ -1060,7 +1078,7 @@
       "group": "Tools / MCP",
       "env": "TOOL_BASE_URL",
       "default": "http://localhost",
-      "used_by": "RestToolService.get_endpoint()",
+      "used_by": "RestToolService._get_endpoint()",
       "registered_by": "e2a"
     },
     {
@@ -1079,7 +1097,7 @@
       "group": "Tools / MCP",
       "env": "MCP_SERVER_URL",
       "default": null,
-      "used_by": "MCPToolService.get_endpoint()",
+      "used_by": "MCPToolService._get_endpoint()",
       "registered_by": "e2a"
     },
     {
@@ -1115,7 +1133,7 @@
       "group": "Tools / MCP",
       "env": "MCP_TOOL_FILTER",
       "default": null,
-      "used_by": "BaseMCPServer \u2014 exposed-tool allow-list",
+      "used_by": "not read by core (E2A-092): override BaseMCPServer._list_tools(); a call is not checked against it",
       "registered_by": "e2a"
     },
     {
@@ -1170,7 +1188,7 @@
       "group": "Workflow / Pipeline",
       "env": "SHADOW_MODE_ENABLED",
       "default": false,
-      "used_by": "BaseWorkflow.execute() \u2014 Blue-Green / shadow trials",
+      "used_by": "not read by core (E2A-092): for your own shadow trials",
       "registered_by": "e2a"
     },
     {
@@ -1179,7 +1197,7 @@
       "group": "Workflow / Pipeline",
       "env": "SHADOW_TARGET_PIPELINE",
       "default": null,
-      "used_by": "BaseWorkflow.execute() \u2014 shadow target",
+      "used_by": "not read by core (E2A-092): for your own shadow trials",
       "registered_by": "e2a"
     },
     {
@@ -1699,6 +1717,7 @@
               "admission_throttle_floor",
               "admission_recovery_seconds",
               "guardrail_fields",
+              "guardrail_trusted_fields",
               "guardrail_fail_open",
               "adaptive_model_calls",
               "adaptive_tool_calls",
@@ -1740,6 +1759,7 @@
               "governance_engine",
               "llm_service",
               "max_token_budget",
+              "max_requests_per_window",
               "schema_registry",
               "strict_mode",
               "min_confidence",

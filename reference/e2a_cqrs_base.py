@@ -158,7 +158,7 @@ class BaseGovernanceFramework(ABC):
     def enforce_governance_gate(self, state: Dict[str, Any], io_config: Dict[str, Any],
                                 config: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
         config = config or {}
-        self.__enforce_tenant_quota(state, io_config)
+        self.__enforce_tenant_quota(state, io_config, config)
 
         # v1.22.0 (E2A-009): approved comes from BaseOrchestrator.resume(), never from the request
         approved = bool(kwargs.pop('approved', False))
@@ -177,16 +177,44 @@ class BaseGovernanceFramework(ABC):
         for an approval (requires_manual_approval), but it cannot decline one. Default: False."""
         return False
 
-    def __enforce_tenant_quota(self, state: Dict[str, Any], io_config: Dict[str, Any]) -> None:
+    def __enforce_tenant_quota(self, state: Dict[str, Any], io_config: Dict[str, Any],
+                               config: Dict[str, Any] = None) -> None:
         # Deterministic-service equivalent of the agentic profile's token
         # budget: a per-tenant request quota over a rolling window, protecting
-        # shared Tier 2/Tier 3 capacity rather than LLM spend.
-        max_quota = io_config.get('max_requests_per_window', float('inf'))
-        current_usage = state.get('cumulative_requests_in_window', 0)
-        if current_usage >= max_quota:
+        # shared Tier 2/Tier 3 capacity rather than LLM spend. The edge counts
+        # the requests and owns the window; this only compares.
+        # v1.28.0 (E2A-097): io_config only carries io_-prefixed keys, so the
+        # limit is also read from config. Before, it never arrived here.
+        io_config, name = io_config or {}, 'max_requests_per_window'
+        nested = io_config.get('io_config')
+        given = [io_config.get(name), io_config.get(f'io_{name}'),
+                 nested.get(name) if isinstance(nested, dict) else None, resolve_config(name, config)]
+        max_quota = next((limit for limit in given if limit is not None), None)
+        if max_quota is None:
+            return
+        limit = self.__number(max_quota)
+        if limit != limit:                                   # NaN: not a number
+            raise NFRViolationError(f'Tenant request quota: {name} is not a number: {max_quota!r}')
+        used = state.get('cumulative_requests_in_window')
+        if used is None:
+            logging.warning('%s: %s is set, but the request has no cumulative_requests_in_window: the quota is '
+                            'not checked', type(self).__name__, name)
+            return
+        count = self.__number(used)
+        if not 0 <= count:
+            raise NFRViolationError('Tenant request quota: cumulative_requests_in_window is not a count')
+        if count >= limit:
             raise NFRViolationError(
                 f"Tenant request quota exhausted. "
-                f"Used {current_usage}, Limit {max_quota}")
+                f"Used {count:g}, Limit {limit:g}")
+
+    @staticmethod
+    def __number(value: Any) -> float:
+        """The number, also when it stands in a text; NaN for anything else."""
+        try:
+            return float('nan') if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError, OverflowError):
+            return float('nan')
 
     def __trigger_dehydration(self, state: Dict[str, Any], config: Dict[str, Any], **kwargs) -> None:
         correlation_id = kwargs.get('correlation_id', state.get('correlation_id'))
@@ -468,7 +496,8 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         """Stable hash of the command's business content; the same key with
         a different fingerprint is a CONFLICT, never a replay."""
         volatile = {'correlation_id', 'idempotency_key', 'message_log', 'failed_keys', 'deadline',
-                    'status', 'result', 'outcome', 'conflict', *_APPROVAL_FIELDS}
+                    'status', 'result', 'outcome', 'conflict', 'cumulative_requests_in_window',     # v1.28.0: the edge counts on
+                    *_APPROVAL_FIELDS}
         body = {k: v for k, v in state.items() if k not in volatile}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 

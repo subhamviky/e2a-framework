@@ -11,7 +11,7 @@ class ConfigKey <<frozen dataclass>> {
   +scoped_defaults : dict
   +secret : bool
 }
-class "E2A_CONFIG" as REG <<Dict[str, ConfigKey] · ~100 keys>>
+class "E2A_CONFIG" as REG <<Dict[str, ConfigKey] · 164 keys>>
 class "resolve_config(key, config, kwargs, scope)" as RC <<function>>
 class "register_config_key(spec)" as RK <<function>>
 class "unknown_config_keys(config)" as UK <<function>>

@@ -20,7 +20,8 @@ abstract class BasePipeline <<CI/CD · per commit>> {
   +run_pipeline(config, correlation_id, message_log, failed_keys, **kw) : dict
   #_validate_capacity_budget(config, **kw) : List[str]
   #{abstract} _run_static_security_scans / _execute_test_suite
-  #{abstract} _verify_scaffold_contracts / _run_rag_eval
+  #_verify_scaffold_contracts / _scan_for_secrets
+  #{abstract} _run_rag_eval
   #{abstract} _compile_artifact / _run_dynamic_security_checks
   #{abstract} _execute_deployment_rollout(strategy, config, **kw)
 }

@@ -18,4 +18,6 @@ B.
 
 ## Consequences
 
+**Note (29 December 2026).** Several tags between v1.12.0 and v1.27.0 kept an older Java number, for example 1.24.0 with `v1.25.0` to `v1.27.0`. From v1.28.0 the numbers are equal again, and a release that changes no Java code also raises it.
+
 A consumer pins one number. Java is built and tested in CI (`mvn verify` for core, cqrs, identity, spring-jpa and test modules).

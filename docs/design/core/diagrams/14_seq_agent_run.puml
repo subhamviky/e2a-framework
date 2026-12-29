@@ -1,26 +1,35 @@
 @startuml
 !include ../../common/style.puml
-title BaseAgent.run() — governance, inference, evaluation, egress redaction
+title BaseAgent.run() — governance, inference, evaluation, effects, egress redaction
 participant "BaseWorkflow" as W
 participant "BaseAgent\n(subclass hooks)" as A
 participant "BaseGovernanceFramework" as G
 participant "BaseLLMAgentService" as L
-W -> A : run(state, config, ...propagation, deadline)
-A -> A : _build_messages(state)
-alt governance_engine bound
-  A -> G : enforce_governance_gate(state, io_config)
-  G -> G : _check_execution_capacity() else NFRViolationError\ntoken budget; dehydration; sandbox; semantic firewall
-  G --> A : sanitised state
-else no engine
-  A -> A : _apply_policy(state)  (may call a tool)
+W -> A : run(state, config, ctx)
+opt governance_engine bound
+  A -> G : enforce_governance_gate(phase='screen')
+  G --> A : screened state, or a typed refusal
 end
-A -> L : _infer(messages) → process_inference() on bridge loop
-L --> A : payload {status, text, tokens_used, physical_success}
-A -> A : FAILED payload → RuntimeError (normal except path)
-A -> A : cumulative_tokens_used += tokens
-A -> A : confidence = _evaluate_output(response)
-opt confidence < min_confidence
-  A -> A : response = _fallback(state)
+A -> A : _prepare(state, ctx, io_read)  (reads only)
+opt governance_engine bound
+  A -> G : enforce_governance_gate(phase='decide')
+  G --> A : state, or ApprovalRequired
+end
+A -> A : _apply_policy(state, ctx)
+A -> A : _build_messages(state, ctx)  (None: no model step)
+opt model step
+  A -> A : _evaluate_output and _fallback implemented?\nafter an approval: refuse if _act uses the answer
+  A -> L : _infer(messages) → process_inference() on bridge loop
+  L --> A : payload {status, text, tokens_used, physical_success}
+  A -> A : FAILED payload → RuntimeError (normal except path)
+  A -> A : cumulative_tokens_used += tokens (0 for a cache hit)
+  A -> A : confidence = _evaluate_output(response)
+  opt confidence < min_confidence, or the model refused
+    A -> A : response = _fallback(state)
+  end
+end
+opt accepted, and time left before the deadline
+  A -> A : outcomes = _act(state, ctx, io_modify)\n_confirm(outcomes) → state['outcome']
 end
 opt governance_engine bound
   A -> G : redact_response(state, response)
@@ -29,9 +38,11 @@ end
 A -> A : state['response'] = response
 alt DehydrationInterrupt
   A --> W : re-raise unchanged
+else GovernanceRefusal
+  A -> A : state['refusal'], state['failure']  (not raised)
 else other Exception
-  A -> A : failed_keys += key ; _handle_error()  (not raised)
+  A -> A : failed_keys += key ; state['failure'] ;\n_handle_error()  (not raised)
 end
-A -> A : latency > max_latency ? → raise NFRViolationError
+A -> A : latency > max_latency ? → state['slo_breached'] + WARN (not raised)
 A --> W : state
 @enduml

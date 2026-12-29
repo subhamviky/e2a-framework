@@ -7,8 +7,9 @@ abstract class "_PropagationMixin" as PM <<mixin>> {
   #_send_to_dlq(failed_keys, config, **kw)
   #_commit_gate(key, failed_keys, config, **kw) : bool
 }
-abstract class BaseOrchestrator <<Tier 2 · single entry point>> {
+abstract class BaseOrchestrator <<Tier 2 · entry points>> {
   +execute(state, config=None, **kw) : dict
+  +resume(checkpoint_id, decision, config,\n  tenant_id, **kw) : dict
   ..abstract hooks..
   #_is_read_scenario(state, config) : bool
   #_get_query_service(resource, config) : BaseQueryService
@@ -18,11 +19,12 @@ abstract class BaseOrchestrator <<Tier 2 · single entry point>> {
   ..overridable defaults..
   #_request_fingerprint(state, config, **kw) : str
   #_replayable_result(state, config, **kw) : dict
+  #_authorize_decision(checkpoint, decision, config) : bool
   ..base-owned (name-mangled)..
   -__resolve_deadline(config, kwargs) : Deadline?
   -__resolve_idempotency(state, config, **kw) : str
   -__short_circuit(state, claim, message_log, cid) : dict
-  -__settle_claim(store, key, tenant, owner, state,\n  failed_keys, released, error, config)
+  -__settle_claim(store, key, tenant, owner, state,\n  failed_keys, released, error, config, committed)
 }
 abstract class BaseCommandService <<write path>> {
   +input_dto_model : Type[BaseModel]

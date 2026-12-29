@@ -10,8 +10,8 @@ participant "Phases\nA · B · C" as P
 participant "Saga\ncompensator" as SC
 participant "Observability" as OB
 C -> O : execute_pipeline(request, config)
-O -> O : correlation_id; build_key; tenant_id (default '-');\ndeadline; __request_problem()
-alt a requested phase cannot run
+O -> O : correlation_id; build_key; tenant_id (default '-');\ndeadline; __request_problem();\n__static_pipeline_problem()
+alt a requested phase cannot run, two tenants,\nor a Phase C check is missing
   O --> C : REJECTED_INVALID (no claim, no side effect)
 end
 group try
@@ -23,7 +23,7 @@ group try
     alt REPLAY
       O --> C : success, SKIPPED_IDEMPOTENT
     else IN_PROGRESS / CONFLICT /\nRECOVERY_REQUIRED / FAILED_FINAL
-      O --> C : typed phase_reached, no side effect
+      O --> C : typed phase_reached, no side effect;\nretryable = False except for IN_PROGRESS
     end
   end
   O -> AD : acquire(tenant_id, config, deadline)
@@ -32,10 +32,12 @@ group try
     O -> O : dev_request required → validate → deep copy
     O -> P : Phase B
   end
-  O -> P : Phase C
+  O -> P : Phase C (secret scan reads the files\nthat Phase A and A2C reported)
   P --> O : phase_reached, success
 end
-alt except AdmissionTimeout
+alt except DehydrationInterrupt
+  O -> O : AWAITING_APPROVAL (no failed_keys)
+else except AdmissionTimeout
   O -> O : REJECTED_OVERLOAD (no failed_keys)
 else except Exception
   O -> O : failed_keys += build_key;\n_handle_error() → errors
@@ -44,10 +46,10 @@ group finally
   O -> AD : release slot
   opt failed_keys
     O -> O : _send_to_dlq()
-    O -> SC : compensate(result)
+    O -> SC : compensate(result)\n(only if Phase A started)
   end
   opt owned claim
-    O -> IS : complete(aidlc:build_key) if success\nelse fail(retryable=True)
+    O -> IS : complete(aidlc:build_key) if success\nelse fail(retryable=True);\nUNKNOWN if the clean-up failed
   end
   O -> OB : record_telemetry(message_log)
 end

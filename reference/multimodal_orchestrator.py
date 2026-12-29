@@ -65,8 +65,7 @@ class ModalityPreprocessor:
         """kwargs: stt_provider, max_audio_duration_seconds. Raises
         NFRViolationError (defined above in this file) if the object at audio_uri
         exceeds max_audio_duration_seconds before the STT provider is
-        ever called — same pre-flight pattern BaseAgent.run() uses for
-        max_latency (Section 2.3)."""
+        ever called."""
         raise NotImplementedError("wire to Transcribe / Speech-to-Text")
 
     def extract(self, document_uri: str, config: Optional[dict] = None,

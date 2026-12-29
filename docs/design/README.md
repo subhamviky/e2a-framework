@@ -28,9 +28,9 @@ The P0, G2C and A2C documents are in the `a2c-framework` repository under `docs/
 | financial-settlement-platform | [Settlement design](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/SETTLEMENT_PLATFORM_DESIGN.md) · [PDF](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/Settlement_Platform_Design_Document.pdf) | Double-entry ledger, outbox, saga compensation |
 | payment-reconciliation-engine | [Reconciliation design](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/RECONCILIATION_DESIGN.md) · [PDF](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/Reconciliation_Design_Document.pdf) | Deterministic matching and replay-safe resolution |
 
-The family-system and core PDFs are built from the present Markdown (v1.27.0).
+The Markdown is current (v1.28.0). The PDFs, and some of the diagram images, were not rebuilt for this release and still show v1.27.0 or earlier. The diagram sources (`.puml`, `.dot`) are current.
 
-All four are aligned to E2A v1.2.0 (docs release v1.2.1); the core document's Section 15 summarises what v1.2 changed. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline. Render with `dot -Tpng -Gdpi=220 diagrams/<name>.dot -o images/<name>.png` and `java -jar plantuml.jar -tpng -o ../images diagrams/<name>.puml`.
+All four were read against the code of v1.28.0. Their numbered sections keep the structure of v1.2.0, and a change stands where it applies, with its release; the core document's Section 15 summarises v1.2 and what came after. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline. Render with `dot -Tpng -Gdpi=220 diagrams/<name>.dot -o images/<name>.png` and `java -jar plantuml.jar -tpng -o ../images diagrams/<name>.puml`.
 
 The Python files in `reference/` (the `e2a` package) remain the reference for line-level detail.
 

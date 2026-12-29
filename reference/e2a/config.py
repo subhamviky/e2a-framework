@@ -42,6 +42,17 @@ def _to_bool(v):
     return v if isinstance(v, bool) else str(v).strip().lower() in ('true', '1', 'yes', 'on')
 
 
+def strict_flag(key: str, value: Any) -> bool:
+    """A yes-or-no setting that opens a gate (v1.28.0). A config or an argument can hold it as text, and the text
+    "false" counts as true in Python. An empty text is a no. An unknown word is an error that names the setting."""
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower() or 'false'
+    if word not in ('true', '1', 'yes', 'on', 'false', '0', 'no', 'off'):
+        raise ValueError(f'{key} must be true or false, not {value!r}')
+    return _to_bool(word)
+
+
 def _to_json_map(v):
     """Env value is inline JSON or a path to a JSON file; {} on failure."""
     if isinstance(v, (dict, list)):
@@ -112,7 +123,8 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('admission_throttle_decay', 'E2A_ADMISSION_THROTTLE_DECAY', 0.5, float, 'LLM service', 'v1.6.1: a provider throttle multiplies the pod admission share by this'),
     _k('admission_throttle_floor', 'E2A_ADMISSION_THROTTLE_FLOOR', 0.1, float, 'LLM service', 'v1.6.1: the lowest admission share after throttles'),
     _k('admission_recovery_seconds', 'E2A_ADMISSION_RECOVERY_SECONDS', 60.0, float, 'LLM service', 'v1.6.1: seconds for the share to recover linearly to 1 after a throttle'),
-    _k('guardrail_fields', 'GUARDRAIL_FIELDS', ['query'], _to_json_list, 'Governance', 'v1.6.1: ManagedGuardrailStage — state fields the classifier screens'),
+    _k('guardrail_fields', 'GUARDRAIL_FIELDS', ['query'], _to_json_list, 'Governance', 'v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened)'),
+    _k('guardrail_trusted_fields', 'GUARDRAIL_TRUSTED_FIELDS', [], _to_json_list, 'Governance', 'v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"]'),
     _k('guardrail_fail_open', 'GUARDRAIL_FAIL_OPEN', False, _to_bool, 'Governance', 'v1.6.1: true lets a request through when the classifier cannot answer (default: refuse)'),
     _k('adaptive_model_calls', 'ADAPTIVE_MODEL_CALLS', 4, int, 'Adaptive', 'Per-turn limit for model_calls'),
     _k('adaptive_tool_calls', 'ADAPTIVE_TOOL_CALLS', 8, int, 'Adaptive', 'Per-turn limit for tool_calls'),
@@ -144,9 +156,9 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('dlq_queue_url', 'DLQ_QUEUE_URL', None, str, 'Common', '_send_to_dlq()'),
     _k('commit_gate_enabled', 'COMMIT_GATE_ENABLED', True, _to_bool, 'Common', '_commit_gate()'),
     _k('expected_version', None, None, str, 'Common', '_commit_gate() — optional OCC version, caller-supplied per call'),
-    _k('idempotency_store_url', 'IDEMPOTENCY_STORE_URL', None, str, 'Common', 'BaseWorkflow.__resolve_idempotency()'),
-    _k('idempotency_ttl_seconds', 'IDEMPOTENCY_TTL_SECONDS', 86400, int, 'Common', '__lookup_idempotency_store()'),
-    _k('tenant_routing_map', 'TENANT_ROUTING_MAP', {}, _to_json_map, 'Common', 'get_endpoint() — per-tenant overrides'),
+    _k('idempotency_store_url', 'IDEMPOTENCY_STORE_URL', None, str, 'Common', 'not read by core (E2A-092): for your own store adapter'),
+    _k('idempotency_ttl_seconds', 'IDEMPOTENCY_TTL_SECONDS', 86400, int, 'Common', 'BaseWorkflow / BaseOrchestrator — claim(ttl_seconds=...): how long a key is kept'),
+    _k('tenant_routing_map', 'TENANT_ROUTING_MAP', {}, _to_json_map, 'Common', 'RestToolService._get_endpoint() — per-tenant overrides'),
     _k('observability_engine', None, None, str, 'Engines (object references)', 'BaseWorkflow.execute() — BaseObservability instance'),
     _k('online_evaluator', None, None, str, 'Engines (object references)', 'BaseWorkflow.execute() — e2a.evals.BaseOnlineEvaluator; a settled run is submitted for online evaluation (v1.9.0)'),
     _k('online_eval_sample_rate', 'ONLINE_EVAL_SAMPLE_RATE', 0.1, float, 'Evaluation', 'e2a.evals.submit_online() — share of settled runs submitted (deterministic by correlation id), 0 to 1'),
@@ -156,19 +168,20 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('governance_engine', None, None, str, 'Engines (object references)', 'BaseAgent.run() — BaseGovernanceFramework instance'),
     _k('llm_service', None, None, str, 'Engines (object references)', 'BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required)'),
     _k('max_token_budget', None, float('inf'), float, 'Engines (object references)', 'BaseGovernanceFramework.__enforce_token_budget() — io_config key'),
+    _k('max_requests_per_window', None, None, float, 'Governance', "CQRS BaseGovernanceFramework — a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window"),
     # -- Validation --
-    _k('schema_registry', 'VALIDATION_SCHEMA_REGISTRY_PATH', {}, _to_json_map, 'Validation', 'BaseValidationService validators'),
+    _k('schema_registry', 'VALIDATION_SCHEMA_REGISTRY_PATH', {}, _to_json_map, 'Validation', 'not read by core (E2A-092): for your own validators; core takes validator_registry'),
     _k('strict_mode', 'VALIDATION_STRICT_MODE', True, _to_bool, 'Validation', 'BaseValidationService.validate()'),
     # -- Agents --
     _k('min_confidence', 'MIN_CONFIDENCE', 0.85, float, 'Agents', 'BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold'),
-    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
+    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', "BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call",
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
-    _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
+    _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens'),
     _k('memory_window_turns', 'MEMORY_WINDOW_TURNS', 10, int, 'Agents', 'SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0)'),
     _k('approval_ttl_seconds', 'APPROVAL_TTL_SECONDS', None, float, 'Governance', 'BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0)'),
-    _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),
-    _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'BaseRAGPipeline — embedding / reranker model allow-list'),
-    _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', 'BaseToolService — tool_name must be listed'),
+    _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy"),
+    _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'not read by core (E2A-092): for your own hook'),
+    _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools"),
     _k('prompt_template', 'PROMPT_TEMPLATE', None, str, 'Agents', 'BaseAgent._build_messages() — default prompt template when no registry is used'),
     _k('cache_refresh_token', None, 'v1', str, 'Agents', 'BaseAgent._build_messages() — mutate to force a context-cache miss'),
     _k('model_capability_registry', 'MODEL_CAPABILITY_REGISTRY_PATH', {}, _to_json_map, 'Multimodal', 'LLMOnlyAgent._select_model()'),
@@ -203,7 +216,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('faithfulness_threshold', 'FAITHFULNESS_THRESHOLD', 0.85, float, 'RAG', 'BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate'),
     _k('rag_top_k', 'RAG_TOP_K', 5, int, 'RAG', 'BaseRAGPipeline.retrieve() — result count'),
     _k('rag_candidates', 'RAG_CANDIDATES', 20, int, 'RAG', 'v1.25.0: BaseRAGPipeline.retrieve() — passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used'),
-    _k('embedding_model', 'EMBEDDING_MODEL', 'amazon.titan-embed-text-v1', str, 'RAG', 'BaseRAGPipeline.__embed()'),
+    _k('embedding_model', 'EMBEDDING_MODEL', 'amazon.titan-embed-text-v1', str, 'RAG', 'not read by core (E2A-092): the pipeline uses its embedding_model object'),
     _k('hybrid_alpha', 'HYBRID_ALPHA', 0.5, float, 'RAG', 'BaseRAGPipeline._search_index() — vector vs keyword weight'),
     _k('similarity_metric', 'SIMILARITY_METRIC', 'COSINE', str, 'RAG', 'BaseRAGPipeline._search_index() io_config'),
     _k('index_name', 'INDEX_NAME', None, str, 'RAG', 'BaseRAGPipeline._search_index() — index / collection'),
@@ -212,21 +225,21 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     # -- Tools and MCP --
     _k('timeout', 'TOOL_TIMEOUT', 5.0, float, 'Tools / MCP', 'BaseToolService.__http_post()'),
     _k('retries', 'TOOL_RETRIES', 3, int, 'Tools / MCP', 'BaseToolService.execute()'),
-    _k('tool_base_url', 'TOOL_BASE_URL', 'http://localhost', str, 'Tools / MCP', 'RestToolService.get_endpoint()'),
+    _k('tool_base_url', 'TOOL_BASE_URL', 'http://localhost', str, 'Tools / MCP', 'RestToolService._get_endpoint()'),
     _k('auth_token', 'TOOL_AUTH_TOKEN', None, str, 'Tools / MCP', 'BaseToolService.__http_post()', secret=True),
-    _k('mcp_server_url', 'MCP_SERVER_URL', None, str, 'Tools / MCP', 'MCPToolService.get_endpoint()'),
+    _k('mcp_server_url', 'MCP_SERVER_URL', None, str, 'Tools / MCP', 'MCPToolService._get_endpoint()'),
     _k('mcp_protocol_version', 'MCP_PROTOCOL_VERSION', '2025-06-18', str, 'Tools / MCP', 'BaseMCPServer.serve()'),
     _k('mcp_client_protocol_version', 'MCP_CLIENT_PROTOCOL_VERSION', None, str, 'Tools / MCP', 'v1.25.0: provider MCP gateway tools — the revision the client speaks; unset: what client and server agree on'),
     _k('mcp_server_name', 'MCP_SERVER_NAME', 'e2a-mcp-server', str, 'Tools / MCP', 'BaseMCPServer — logging identity'),
-    _k('tool_filter', 'MCP_TOOL_FILTER', None, str, 'Tools / MCP', 'BaseMCPServer — exposed-tool allow-list'),
+    _k('tool_filter', 'MCP_TOOL_FILTER', None, str, 'Tools / MCP', 'not read by core (E2A-092): override BaseMCPServer._list_tools(); a call is not checked against it'),
     _k('mcp_server_registry', 'MCP_SERVER_REGISTRY_PATH', {}, _to_json_map, 'Tools / MCP', '_resolve_tool_call() — checked first'),
     _k('tool_registry', 'TOOL_REGISTRY_PATH', {}, _to_json_map, 'Tools / MCP', '_get_tool_service() — fallback path'),
     _k('default_transport', 'DEFAULT_TOOL_TRANSPORT', 'http', str, 'Tools / MCP', '_get_tool_service() — final fallback'),
     _k('max_retries', 'WEBHOOK_MAX_RETRIES', 3, int, 'Tools / MCP', 'BaseWebhookDispatcher.dispatch()'),
     _k('signing_secret', 'WEBHOOK_SIGNING_SECRET', None, str, 'Tools / MCP', 'BaseWebhookDispatcher._sign_payload()', secret=True),
     # -- Workflow, prompts, pipeline --
-    _k('shadow_mode_enabled', 'SHADOW_MODE_ENABLED', False, _to_bool, 'Workflow / Pipeline', 'BaseWorkflow.execute() — Blue-Green / shadow trials'),
-    _k('shadow_target_pipeline', 'SHADOW_TARGET_PIPELINE', None, str, 'Workflow / Pipeline', 'BaseWorkflow.execute() — shadow target'),
+    _k('shadow_mode_enabled', 'SHADOW_MODE_ENABLED', False, _to_bool, 'Workflow / Pipeline', 'not read by core (E2A-092): for your own shadow trials'),
+    _k('shadow_target_pipeline', 'SHADOW_TARGET_PIPELINE', None, str, 'Workflow / Pipeline', 'not read by core (E2A-092): for your own shadow trials'),
     _k('prompt_store_url', 'PROMPT_STORE_URL', None, str, 'Workflow / Pipeline', 'BasePromptRegistry.get_prompt()'),
     _k('default_version', 'PROMPT_DEFAULT_VERSION', 'latest', str, 'Workflow / Pipeline', 'BasePromptRegistry.get_prompt()'),
     _k('deployment_strategy', 'DEPLOYMENT_STRATEGY', 'BLUE_GREEN', str, 'Workflow / Pipeline', 'BasePipeline._execute_deployment_rollout()'),
@@ -407,7 +420,8 @@ def config_reference_markdown() -> str:
             d = '(unset)' if c.default is None else repr(c.default)
             if c.scoped_defaults:
                 d += ' (' + ', '.join(f'{v!r} for {k}' for k, v in c.scoped_defaults.items()) + ')'
-            out.append(f'| {c.key} | {env} | {d} | {c.used_by} |')
+            used_by = c.used_by.replace('|', '\\|')         # a bare | would end the table cell
+            out.append(f'| {c.key} | {env} | {d} | {used_by} |')
         out.append('')
     return '\n'.join(out)
 

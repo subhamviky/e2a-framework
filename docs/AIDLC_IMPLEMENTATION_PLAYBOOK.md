@@ -99,7 +99,8 @@ class AIDLCPipelineResult(TypedDict, total=False):
     build_key: str            # project_name:runtime:build_tool:platform; claimed as aidlc:<build_key>
     generator_key: str        # deprecated alias of build_key
     correlation_id: str
-    phase_reached: str          # QUEUED | G2C_P0_DONE | A2C_DONE | E2A_VERIFIED
+    tenant_id: str
+    phase_reached: str          # QUEUED | AWAITING_APPROVAL | G2C_P0_DONE | A2C_DONE | E2A_VERIFIED
                                  # | FAILED_G2C_P0 | FAILED_A2C | SKIPPED_IDEMPOTENT
                                  # | SKIPPED_IN_PROGRESS | REJECTED_CONFLICT | REJECTED_INVALID
                                  # | REJECTED_OVERLOAD | RECOVERY_REQUIRED | FAILED_FINAL
@@ -112,6 +113,10 @@ class AIDLCPipelineResult(TypedDict, total=False):
     trace_id: str
     latency_ms: float
     errors: List[str]
+    retryable: bool             # E2A v1.9.1: on a failure, whether resending the same request can pass
+    failure: dict               # E2A v1.9.1: {error, retryable} of the exception that ended the build
+    compensation: dict          # {phase_compensated, actions}: what the clean-up did after a failure
+    files_may_remain: List[str] # v1.28.0 (E2A-099): written by this failed build, and not deleted by the clean-up
 
 
 class PipelineStateRecord(TypedDict, total=False):
@@ -232,14 +237,16 @@ class AIDLCPipelineOrchestrator:
         deadline = Deadline.coerce(request.get('deadline')) if request.get('deadline') is not None \
             else (Deadline.after(secs) if secs > 0 else None)
         store = config.get('idempotency_store')
-        owned, release_slot = False, None
+        owned, release_slot, started, paused = False, None, False, None
+        result['tenant_id'] = tenant_id
 
         # A requested phase that cannot run is a rejected request, not a
         # build that later reports success without it.
-        problem = self.__request_problem(request)
+        problem = self.__request_problem(request) or self.__static_pipeline_problem(config)
         if problem:
             result['phase_reached'] = 'REJECTED_INVALID'
             result['errors'] = [problem]
+            result['retryable'] = False
             self._log(message_log, correlation_id, 'WARN', 'pipeline_rejected_invalid', detail=problem)
             result['latency_ms'] = round((time.time() - start) * 1000, 1)
             result['trace_id'] = correlation_id
@@ -274,6 +281,10 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status != ClaimStatus.IN_PROGRESS:
+                        # v1.28.0 (E2A-094): the same request gets this answer again; RECOVERY_REQUIRED
+                        # until somebody has settled the claim
+                        result['retryable'] = False
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -283,17 +294,19 @@ class AIDLCPipelineOrchestrator:
 
             if deadline:
                 deadline.check('Phase A')
+            started = True                       # from here on, this run may have written files
             # Step 3 — Phase A: G2C + P0. P0's bootstrap() runs inline
             # inside DeveloperPlatformWorkflow.generate() (via the
             # inherited-class generator's own phases 7–8) — never
             # invoked separately by this class.
             g2c_request = dict(request.get('harness', {}))
-            g2c_request['scaffold'] = request.get('context', {})
+            g2c_request['scaffold'] = dict(request.get('context', {}))
             g2c_request.update(request.get('prompt', {}))
             # The build's tenant and remaining deadline reach every Phase A step
             # (G2C claims, the gateway, P0 and the dev_request it builds).
             if request.get('tenant_id'):
-                g2c_request.setdefault('tenant_id', request['tenant_id'])
+                # v1.22.0 (E2A-056): the build's tenant, never one that a panel names (__request_problem refuses it)
+                g2c_request['tenant_id'] = g2c_request['scaffold']['tenant_id'] = request['tenant_id']
             if deadline:
                 g2c_request['deadline_ms'] = deadline.to_remaining_ms()
             g2c_config = dict(config)
@@ -325,6 +338,9 @@ class AIDLCPipelineOrchestrator:
             if not generator_result.get('success', False):
                 failed_keys.append(generator_key)
                 result['phase_reached'] = 'FAILED_G2C_P0'
+                # v1.23.0 (E2A-062): G2C or P0 says that this same request can never pass
+                statuses = (generator_result.get('status'), (generator_result.get('scaffold_result') or {}).get('status'))
+                result['retryable'] = not _FINAL_PHASE_A & set(statuses)
                 return result
             result['phase_reached'] = 'G2C_P0_DONE'
             self.__persist_state(result, 'G2C_P0_DONE', config)
@@ -347,7 +363,7 @@ class AIDLCPipelineOrchestrator:
                         '(needs an inherited generator with a scaffold)')
                     return result
                 if request.get('tenant_id'):
-                    dev_request.setdefault('tenant_id', request['tenant_id'])
+                    dev_request['tenant_id'] = request['tenant_id']
                 result['dev_request'] = dev_request
                 # Validation tier before the workflow (BaseValidationService).
                 validator = config.get('a2c_validation_service') or DevPlatformValidationService()
@@ -363,6 +379,13 @@ class AIDLCPipelineOrchestrator:
                 result['sdlc_result'] = sdlc_result
                 self._log(message_log, correlation_id, 'INFO', 'phase_b_complete',
                            critic_score=(sdlc_result.get('critic_report') or {}).get('score'))
+                unfinished = _unfinished_phase_b(sdlc_result)
+                if unfinished:                   # v1.22.0 (E2A-053): A2C did nothing in this run
+                    failed_keys.append(generator_key)
+                    result['phase_reached'], result['a2c_wrote'] = 'FAILED_A2C', False
+                    result.setdefault('errors', []).append(unfinished)
+                    result['retryable'] = sdlc_result.get('status') == 'IN_PROGRESS'
+                    return result
                 if sdlc_result.get('errors'):
                     failed_keys.append(generator_key)
                     result['phase_reached'] = 'FAILED_A2C'
@@ -377,7 +400,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -386,6 +410,11 @@ class AIDLCPipelineOrchestrator:
             result['success'] = True
             self.__persist_state(result, 'E2A_VERIFIED', config)
 
+        except DehydrationInterrupt as d:
+            # v1.22.0 (E2A-040): the gate waits for a person. Nothing ran, and nothing failed
+            paused = str(d)
+            result['phase_reached'], result['retryable'] = 'AWAITING_APPROVAL', True
+            self._log(message_log, correlation_id, 'INFO', 'pipeline_paused', reason=paused)
         except AdmissionTimeout as e:
             # Overload, not a build failure: nothing ran, nothing to compensate
             # or dead-letter. The caller retries; the claim is released below.
@@ -394,19 +423,37 @@ class AIDLCPipelineOrchestrator:
             self._log(message_log, correlation_id, 'WARN', 'pipeline_rejected_overload', detail=str(e))
         except Exception as e:
             failed_keys.append(generator_key)
+            result['retryable'] = is_retryable(e)
+            result['failure'] = {'error': type(e).__name__, 'retryable': result['retryable']}
             self._handle_error(e, request, result, config,
                                 correlation_id=correlation_id, message_log=message_log)
         finally:
             if release_slot:
                 release_slot()
+            if not result['success']:
+                result.setdefault('retryable', True)
             if failed_keys:
-                self._send_to_dlq(failed_keys, config)
-                self.__trigger_compensation(result, config, correlation_id=correlation_id)
+                self._send_to_dlq(failed_keys, config, retryable=result['retryable'])
+            clean = True
+            if failed_keys and started:
+                # v1.22.0 (E2A-040): only a run that started Phase A may have something to undo. A refused
+                # request must not touch the project that an earlier build finished
+                clean = self.__trigger_compensation(result, config, correlation_id=correlation_id)
+                if result.get('files_may_remain'):       # v1.28.0 (E2A-099)
+                    self._log(message_log, correlation_id, 'WARN', 'pipeline_files_may_remain',
+                              files=result['files_may_remain'])
             if owned:      # settle AFTER compensation, so the key is never claimable mid-cleanup
                 kw = dict(config=config, tenant_id=tenant_id, owner=correlation_id)
                 if result['success']:
                     store.complete(claim_key, {'phase_reached': result['phase_reached']}, **kw)
+                elif not clean:                  # v1.22.0 (E2A-055): leftovers: a person looks first
+                    store.fail(claim_key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)
                 else:
+                    # The claim key is the project (name, runtime, build tool, platform), not the
+                    # request: settling it FAILED_FINAL would refuse the developer's corrected request
+                    # (a new fingerprint -> CONFLICT) forever. So the claim stays retryable, and the
+                    # result and the dead-letter entry say when the same request cannot pass
+                    # (result['retryable'] is False: do not redeliver it unchanged).
                     store.fail(claim_key, retryable=True, **kw)
             obs_engine = config.get('observability_engine')
             if obs_engine:
@@ -428,7 +475,10 @@ class AIDLCPipelineOrchestrator:
                 f"{ctx.get('build_tool','?')}:{ctx.get('platform','?')}")
 
     def __fingerprint(self, request) -> str:
-        body = {'context': request.get('context', {}), 'a2c_sdlc': request.get('a2c_sdlc', {})}
+        # v1.22.0 (E2A-054): the whole request; what only says where or how long is not content
+        volatile = ('deadline', 'deadline_ms', 'output_path', 'tenant_id', 'correlation_id')
+        body = {panel: {k: v for k, v in (request.get(panel) or {}).items() if k not in volatile}
+                for panel in ('context', 'harness', 'prompt', 'a2c_sdlc')}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
     def __persist_state(self, result, phase, config):
@@ -452,7 +502,11 @@ class AIDLCPipelineOrchestrator:
             raise ConcurrencyConflict(f"pipeline state for {result['correlation_id']} changed concurrently")
 
     def __request_problem(self, request) -> Optional[str]:
-        """A requested phase that cannot run makes the request invalid."""
+        """A requested phase that cannot run, or a second tenant, makes the request invalid."""
+        for panel in ('context', 'harness', 'prompt'):
+            named = (request.get(panel) or {}).get('tenant_id')
+            if named and named != request.get('tenant_id'):
+                return f"{panel}.tenant_id is not the tenant of this build: name the tenant once, as tenant_id"
         if request.get('a2c_sdlc', {}).get('enabled'):
             gtype = request.get('harness', {}).get('generator_type')
             if gtype not in INHERITED_GENERATOR_TYPES:
@@ -460,9 +514,56 @@ class AIDLCPipelineOrchestrator:
                         f"({' or '.join(INHERITED_GENERATOR_TYPES)}), got {gtype!r}")
         return None
 
+    def __static_pipeline_problem(self, config) -> Optional[str]:
+        """v1.23.0 (E2A-016): Phase C must check something, or E2A_VERIFIED means nothing."""
+        static_pipeline = config.get('static_pipeline')
+        if static_pipeline is None:
+            return ("config['static_pipeline'] is missing: pass a subclass of AIDLCStaticPipeline that checks the "
+                    'generated project')
+        missing = [name for name in _PHASE_C_CHECKS if isinstance(static_pipeline, AIDLCStaticPipeline)
+                   and getattr(type(static_pipeline), name) is getattr(AIDLCStaticPipeline, name)]
+        if missing:
+            return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
+        return None
+
+    def __scan_paths(self, result, config) -> List[str]:
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A and A2C report for
+        this build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the
+        build. The project folder is read without the folders of _NOT_WRITTEN at its top, and without following a
+        link to a folder. What was therefore not read, and a scan that finds no file at all, is a WARN entry."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        made = result.get('generator_result') or {}
+        root = (made.get('scaffold_result') or {}).get('project_root')
+        found, unread = {}, []                           # resolved path -> path, so that each file is read once
+        for name in (root, *(made.get('generated_files') or ()), made.get('abstract_class_path'), *_a2c_files(result)):
+            if name:
+                files, missed = _files_below(Path(name), _NOT_WRITTEN if name == root else frozenset())
+                unread += missed
+                for path in files:
+                    found.setdefault(path.resolve(), str(path))
+        warn = lambda event, **more: self._log(result['message_log'], result['correlation_id'], 'WARN', event, **more)
+        if unread:
+            warn('secret_scan_not_read', folders=sorted(set(unread)))
+        if not any(path.is_file() for path in found):
+            warn('secret_scan_read_nothing', detail='no reported file is on this machine; implement '
+                 '_run_static_security_scans() for the place where they are')
+        return list(found.values())
+
     def __trigger_compensation(self, result, config, correlation_id=None):
+        """Undo what this run wrote. False when the clean-up itself failed (v1.22.0, E2A-055): the caller
+        still gets the build's result, with both errors, and the project's claim becomes UNKNOWN."""
         compensator = config.get('saga_compensator') or AIDLCSagaCompensator()
-        compensator.compensate(result, config, correlation_id=correlation_id)
+        try:
+            result['compensation'] = compensator.compensate(result, config, correlation_id=correlation_id)
+            return True
+        except Exception as error:
+            logging.exception('[AIDLCPipelineOrchestrator][%s] the clean-up failed', correlation_id)
+            result['retryable'] = False
+            result.setdefault('errors', []).append(
+                f'the clean-up failed ({type(error).__name__}: {error}): files of this build may remain. Check the '
+                f"project folder, then settle the claim aidlc:{result.get('build_key')} (fail with retryable=True)")
+            return False
 
     def _log(self, message_log, correlation_id, level, event, **fields):
         if message_log is None:
@@ -472,10 +573,12 @@ class AIDLCPipelineOrchestrator:
                              'class': type(self).__name__, **fields})
 
     def _send_to_dlq(self, failed_keys, config=None, **kwargs):
+        """kwargs: retryable (E2A v1.9.1) -- False when resending the same request cannot pass."""
         config = config or {}
         queue_url = resolve_config('dlq_queue_url', config)
         if queue_url and failed_keys:
-            logging.warning(f'DLQ dispatch -> {queue_url}: {failed_keys}')
+            logging.warning(f'DLQ dispatch -> {queue_url}: {failed_keys} '
+                            f'(retryable={kwargs.get("retryable", True)})')
 
     def _handle_error(self, error, request, result, config=None, **kwargs):
         logging.error(f"[AIDLCPipelineOrchestrator][{kwargs.get('correlation_id')}] {error}")
@@ -527,11 +630,11 @@ Before the claim, `__request_problem()` rejects a malformed request (including `
 | (pre-check fails) | `REJECTED_INVALID` | `False` | The request is malformed or asks for A2C without an inherited generator; nothing was claimed or run |
 | `REPLAY` | `SKIPPED_IDEMPOTENT` | `True` | An identical build already completed; nothing is rebuilt |
 | `IN_PROGRESS` | `SKIPPED_IN_PROGRESS` | `False` | Another caller is building it right now; poll or retry later |
-| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request |
+| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request (`retryable: false`, v1.28.0) |
 | `RECOVERY_REQUIRED` | `RECOVERY_REQUIRED` | `False` | A prior owner's lease expired or its outcome is unknown; the reconciler decides, never a blind rebuild |
-| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record |
+| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record (`retryable: false`, v1.28.0) |
 
-The claim is settled in the `finally` block **after** compensation: `complete()` on success, `fail(retryable=True)` otherwise. The key is therefore never claimable while its half-built artifacts are still being cleaned up. A failed build is retryable under the same key, and the retry starts from a clean slate. Duplicate outcomes never populate `failed_keys`, so they are neither compensated nor dead-lettered.
+The claim is settled in the `finally` block **after** compensation: `complete()` on success, `fail(retryable=True)` otherwise. The key is therefore never claimable while its half-built artifacts are still being cleaned up. A failed build is retryable under the same key, and the retry starts from a clean slate once you implement the deletions (Section 7): the default clean-up deletes nothing, and the claim is released all the same. Duplicate outcomes never populate `failed_keys`, so they are neither compensated nor dead-lettered.
 
 ### 5.2 Build Admission and Fairness
 
@@ -551,7 +654,7 @@ Every model call a phase makes goes through `config['llm_service']` (`BaseLLMAge
 
 ## 6. AIDLCStaticPipeline — Phase C's BasePipeline Subclass
 
-Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy.
+Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy. The built-in secret scan of `run_pipeline()` reads the files that Phase A reports for this build (`project_root`, `generated_files`, `abstract_class_path`), and not `src` of the folder that the service runs in (v1.28.0). `secret_scan_paths: []` still turns it off.
 
 ```python
 class AIDLCStaticPipeline(BasePipeline):
@@ -563,7 +666,11 @@ class AIDLCStaticPipeline(BasePipeline):
     dynamic security, deployment rollout) are overridden as intentional
     pass-through no-ops rather than skipped, so BasePipeline's fixed
     seven-stage sequence still runs exactly as written — this profile
-    just has nothing for those four stages to do. A generated project's
+    just has nothing for those four stages to do. The other three stages
+    must check the generated repository, and only the project knows where
+    it is and how to test it: they raise until a subclass implements them,
+    and execute_pipeline() refuses a build without them (v1.23.0, E2A-016).
+    A generated project's
     own CI/CD workflow (produced by A2C's CICDAgent in Phase B) is what
     actually compiles, DAST-scans, and deploys, on its own first commit."""
 
@@ -582,7 +689,7 @@ class AIDLCStaticPipeline(BasePipeline):
         raise NotImplementedError('implement _execute_test_suite(): run the generated tests')
 
     def _verify_scaffold_contracts(self, config, **kwargs) -> bool:
-        # Statically asserts the Single Public Entry Point Rule against
+        # Asserts the Governed Entry Point rules (e2a.conformance) against
         # the GENERATED classes, not this pipeline's own.
         raise NotImplementedError('implement _verify_scaffold_contracts(): check the generated classes')
 
@@ -618,44 +725,75 @@ class AIDLCSagaCompensator:
     Deleting an orphaned abstract class is opt-in
     (config['compensation_delete_orphan_abstract']) and allowed only to the
     build that created it fresh, after the last reference is released; G2C
-    and P0 report a replay whose output is missing as recovery_required."""
+    and P0 report a replay whose output is missing as recovery_required.
+
+    The five hooks that delete or revert know nothing of the project's storage: a project
+    implements them. Until then the report says ..._not_implemented, and the files are still
+    there (v1.23.0, E2A-017). result['files_may_remain'] and the dead-letter entry of the clean-up then
+    name them (v1.28.0, E2A-099), also when a hook fails. Outputs that the rule above keeps are not named."""
 
     def compensate(self, result: 'AIDLCPipelineResult', config: Dict[str, Any] = None,
                     correlation_id: str = None, **kwargs) -> Dict[str, Any]:
         config = config or {}
         phase = result.get('phase_reached', 'QUEUED')
         gr = result.get('generator_result') or {}
-        actions: List[str] = []
+        key = result.get('build_key')
+        steps: List[tuple] = []                  # (hook, the files that it should delete)
+        unreported: List[str] = []               # what no hook knows of either
 
         if phase in ('QUEUED', 'FAILED_G2C_P0'):
             # Delete only what no settled claim vouches for: a scaffold whose
             # P0 step did not succeed, and the inherited class of a failed
             # generation (written only if the failure came after the write).
-            if not (gr.get('scaffold_result') or {}).get('success'):
-                actions.append(self._delete_scaffold(result, config))
-            actions.append(self._delete_inherited_class(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            # v1.22.0 (E2A-040): a missing or foreign result proves nothing. Delete only what this run
+            # reports as its own failed work: a claim that somebody else holds is not ours to clean up.
+            scaffold = gr.get('scaffold_result')
+            if scaffold and not scaffold.get('success') and scaffold.get('status') not in _NOT_OURS:
+                root = scaffold.get('project_root')
+                steps.append((self._delete_scaffold, [root or f'the scaffold of {key} (no path was reported)']))
+            if gr.get('generated_files') and not gr.get('replayed') and gr.get('status') not in _NOT_OURS:
+                steps.append((self._delete_inherited_class,
+                              [f for f in gr['generated_files'] if f != gr.get('abstract_class_path')]))
+            if not gr:
+                unreported.append(f'files of {key} (Phase A stopped without a report)')
 
         elif phase == 'G2C_P0_DONE':
             # Phase C failed with no Phase B: scaffold and classes are valid,
             # replayable outputs — keep them; release this build's reference.
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            if result.get('dev_request') and 'sdlc_result' not in result:
+                unreported.append(f"files of A2C in {result['dev_request'].get('project_root') or key} "
+                                  '(Phase B stopped without a report)')
 
         elif phase == 'FAILED_A2C':
             # Scaffold + G2C classes are valid on their own — keep them.
             # Only the A2C-generated Terraform/CI-CD/business-logic files
             # and the ephemeral Git branch are reverted.
-            actions.append(self._delete_a2c_artifacts(result, config))
-            actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            if result.get('a2c_wrote', True):    # v1.22.0: not the files of the run that holds A2C's claim
+                steps += [(self._delete_a2c_artifacts, _a2c_files(result)), (self._revert_git_branch, [])]
 
         elif phase == 'A2C_DONE':
             # Phase C (static verification) failed after A2C succeeded —
             # revert only the staged A2C commit; scaffold and classes stand.
-            actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            steps.append((self._revert_git_branch, _a2c_files(result)))
 
-        self._route_to_dlq(result, config, correlation_id=correlation_id)
+        if phase in ('QUEUED', 'FAILED_G2C_P0', 'G2C_P0_DONE', 'FAILED_A2C', 'A2C_DONE'):
+            shared = gr.get('abstract_class_path') if config.get('compensation_delete_orphan_abstract') else None
+            steps.append((self._delete_abstract_class_if_orphaned, [shared] if shared else []))
+
+        # Every file is named before the first hook runs, and taken out when its hook has dealt with it:
+        # so the list is right also when a hook fails.
+        actions: List[str] = []
+        pending = [[str(f) for f in files] for _, files in steps]
+        try:
+            for i, (hook, _) in enumerate(steps):
+                actions.append(hook(result, config))
+                if not str(actions[-1]).endswith('_not_implemented'):
+                    pending[i] = []
+        finally:
+            left = _flat(unreported, *pending)
+            if left:
+                result['files_may_remain'] = left
+            self._route_to_dlq(result, config, correlation_id=correlation_id)
         return {'phase_compensated': phase, 'actions': actions}
 
     def _delete_scaffold(self, result, config) -> str:
@@ -710,7 +848,7 @@ class AIDLCSagaCompensator:
     def _route_to_dlq(self, result, config, **kwargs) -> None:
         queue_url = resolve_config('dlq_queue_url', config)
         if queue_url:
-            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}")
+            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}" + _left_text(result))
 ```
 
 > **Implement the deletions.** The class does not know your storage. Until you override `_delete_scaffold`, `_delete_inherited_class`, `_delete_a2c_artifacts`, `_revert_git_branch` and `_delete_object`, the report says `..._not_implemented` and the files are still there (v1.23.0).
@@ -766,6 +904,7 @@ Two concurrent builds in the same repository may both depend on one shared abstr
 | `tenant_build_max_inflight` | config / env `TENANT_BUILD_MAX_INFLIGHT`      | `2`    | `_BuildAdmission.acquire()` — concurrent builds per tenant |
 | `permit_timeout`        | config / env `LLM_PERMIT_TIMEOUT`                  | `5.0`  | `_BuildAdmission.acquire()` — bounded admission wait, capped by the deadline; also the LLM gateway permit wait |
 | `idempotency_lease_seconds` | config / env `IDEMPOTENCY_LEASE_SECONDS`      | `300`  | `claim()` — floor for the lease of an `IN_PROGRESS` build (the effective lease is max(this, remaining deadline + 60 s)); an expired claim needs reconciliation. Set it longer than the longest expected build |
+| `secret_scan_paths`     | config                          | —                                   | `[]` turns the built-in secret scan of Phase C off; other values have no effect here: the scan reads the files that Phase A and A2C report (v1.28.0) |
 | `request_deadline_seconds` | config / env `REQUEST_DEADLINE_SECONDS`        | `0` (none) | `execute_pipeline()` — origin of the deadline checked before each phase |
 
 ## 9. Error Handling & DLQ Semantics
@@ -866,7 +1005,7 @@ Evidence names are checks in `smoke_test_aidlc_concurrency.py` unless stated. Ro
 | X-7 | Lease sizing | Lease outlives the deadline | `X-7 build lease outlives the deadline` |
 | X-8 | Copy semantics | A2C gets a copy; the build result is not enriched | `X-8 A2C gets a copy: the build result is not enriched` |
 | X-11 | Phase C failure after Phase A | Reference released; outputs kept; opt-in deletes an orphaned base once | `X-11 Phase C failure after Phase A releases the reference`; `X-11 sole creator, opt-in: orphaned base deleted once` |
-| — | End to end over the real G2C, P0 and A2C: `E2A_VERIFIED`, P0 inline, A2C artifacts in the P0 workspace, one ownership record written by G2C | `smoke_test_aidlc_integration.py` (a2c-framework, 15 checks) |
+| — | End to end over the real G2C, P0 and A2C: `E2A_VERIFIED`, P0 inline, A2C artifacts in the P0 workspace, one ownership record written by G2C | `smoke_test_aidlc_integration.py` (a2c-framework, 18 checks) |
 | — | Retry replays outputs that still exist; a new project never replays a deleted shared base (typed `recovery_required`) | `smoke_test_aidlc_integration.py` |
 | — | Build burst across the fleet | Admitted builds ≤ `replicas × build_max_inflight`; no tenant starved | *load* |
 | — | Crash mid-build, then reconciliation | Claim expires to `RECOVERY_REQUIRED`; no blind rebuild | *load* (claim semantics: `expired claim -> RECOVERY_REQUIRED, never blind re-execution`) |
@@ -896,12 +1035,22 @@ import time
 import hashlib
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 
-from e2a_base import (BasePipeline, resolve_config, ClaimStatus, BaseIdempotencyStore,
+from e2a_base import (BasePipeline, DehydrationInterrupt, PhysicalOutcome, resolve_config, ClaimStatus, BaseIdempotencyStore,
                       BaseTransactionalStore, Deadline, ConcurrencyConflict, AdmissionTimeout)
-from developer_platform_workflow import DeveloperPlatformWorkflow
-from a2c_base import SDLCWorkflow, DevPlatformValidationService
+from e2a.core import is_retryable
+try:
+    from developer_platform_workflow import DeveloperPlatformWorkflow
+    from a2c_base import SDLCWorkflow, DevPlatformValidationService
+except ModuleNotFoundError as _missing:
+    if _missing.name not in ('developer_platform_workflow', 'a2c_base'):
+        raise                       # something inside A2C is missing: show that, not this hint
+    raise ModuleNotFoundError(
+        'ai_dlc_pipeline drives the generators of a2c-framework, which is not installed: '
+        'pip install "a2c-framework @ git+https://github.com/subhamviky/a2c-framework.git@<tag>" '
+        '(see its README for the tag that matches this e2a-framework version)', name=_missing.name) from _missing
 
 # Harness generator types that run P0 and therefore produce a dev_request;
 # Phase B (A2C) needs one.
@@ -946,7 +1095,8 @@ class AIDLCPipelineResult(TypedDict, total=False):
     build_key: str            # project_name:runtime:build_tool:platform; claimed as aidlc:<build_key>
     generator_key: str        # deprecated alias of build_key
     correlation_id: str
-    phase_reached: str          # QUEUED | G2C_P0_DONE | A2C_DONE | E2A_VERIFIED
+    tenant_id: str
+    phase_reached: str          # QUEUED | AWAITING_APPROVAL | G2C_P0_DONE | A2C_DONE | E2A_VERIFIED
                                  # | FAILED_G2C_P0 | FAILED_A2C | SKIPPED_IDEMPOTENT
                                  # | SKIPPED_IN_PROGRESS | REJECTED_CONFLICT | REJECTED_INVALID
                                  # | REJECTED_OVERLOAD | RECOVERY_REQUIRED | FAILED_FINAL
@@ -959,6 +1109,10 @@ class AIDLCPipelineResult(TypedDict, total=False):
     trace_id: str
     latency_ms: float
     errors: List[str]
+    retryable: bool             # E2A v1.9.1: on a failure, whether resending the same request can pass
+    failure: dict               # E2A v1.9.1: {error, retryable} of the exception that ended the build
+    compensation: dict          # {phase_compensated, actions}: what the clean-up did after a failure
+    files_may_remain: List[str] # v1.28.0 (E2A-099): written by this failed build, and not deleted by the clean-up
 
 
 class PipelineStateRecord(TypedDict, total=False):
@@ -990,7 +1144,11 @@ class AIDLCStaticPipeline(BasePipeline):
     dynamic security, deployment rollout) are overridden as intentional
     pass-through no-ops rather than skipped, so BasePipeline's fixed
     seven-stage sequence still runs exactly as written — this profile
-    just has nothing for those four stages to do. A generated project's
+    just has nothing for those four stages to do. The other three stages
+    must check the generated repository, and only the project knows where
+    it is and how to test it: they raise until a subclass implements them,
+    and execute_pipeline() refuses a build without them (v1.23.0, E2A-016).
+    A generated project's
     own CI/CD workflow (produced by A2C's CICDAgent in Phase B) is what
     actually compiles, DAST-scans, and deploys, on its own first commit."""
 
@@ -1009,7 +1167,7 @@ class AIDLCStaticPipeline(BasePipeline):
         raise NotImplementedError('implement _execute_test_suite(): run the generated tests')
 
     def _verify_scaffold_contracts(self, config, **kwargs) -> bool:
-        # Statically asserts the Single Public Entry Point Rule against
+        # Asserts the Governed Entry Point rules (e2a.conformance) against
         # the GENERATED classes, not this pipeline's own.
         raise NotImplementedError('implement _verify_scaffold_contracts(): check the generated classes')
 
@@ -1024,6 +1182,9 @@ class AIDLCStaticPipeline(BasePipeline):
 
     def _execute_deployment_rollout(self, strategy, config, **kwargs) -> dict:
         return {'skipped': 'no live deploy in the AI-DLC pipeline itself'}
+
+
+_PHASE_C_CHECKS = ('_run_static_security_scans', '_execute_test_suite', '_verify_scaffold_contracts')
 
 
 # ==================================================
@@ -1116,14 +1277,16 @@ class AIDLCPipelineOrchestrator:
         deadline = Deadline.coerce(request.get('deadline')) if request.get('deadline') is not None \
             else (Deadline.after(secs) if secs > 0 else None)
         store = config.get('idempotency_store')
-        owned, release_slot = False, None
+        owned, release_slot, started, paused = False, None, False, None
+        result['tenant_id'] = tenant_id
 
         # A requested phase that cannot run is a rejected request, not a
         # build that later reports success without it.
-        problem = self.__request_problem(request)
+        problem = self.__request_problem(request) or self.__static_pipeline_problem(config)
         if problem:
             result['phase_reached'] = 'REJECTED_INVALID'
             result['errors'] = [problem]
+            result['retryable'] = False
             self._log(message_log, correlation_id, 'WARN', 'pipeline_rejected_invalid', detail=problem)
             result['latency_ms'] = round((time.time() - start) * 1000, 1)
             result['trace_id'] = correlation_id
@@ -1158,6 +1321,10 @@ class AIDLCPipelineOrchestrator:
                         ClaimStatus.IN_PROGRESS: 'SKIPPED_IN_PROGRESS', ClaimStatus.CONFLICT: 'REJECTED_CONFLICT',
                         ClaimStatus.RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
                         ClaimStatus.FAILED_FINAL: 'FAILED_FINAL'}[claim.status]
+                    if claim.status != ClaimStatus.IN_PROGRESS:
+                        # v1.28.0 (E2A-094): the same request gets this answer again; RECOVERY_REQUIRED
+                        # until somebody has settled the claim
+                        result['retryable'] = False
                     self._log(message_log, correlation_id, 'INFO', 'pipeline_duplicate', claim=claim.status.value)
                     return result
                 owned = True
@@ -1167,17 +1334,19 @@ class AIDLCPipelineOrchestrator:
 
             if deadline:
                 deadline.check('Phase A')
+            started = True                       # from here on, this run may have written files
             # Step 3 — Phase A: G2C + P0. P0's bootstrap() runs inline
             # inside DeveloperPlatformWorkflow.generate() (via the
             # inherited-class generator's own phases 7–8) — never
             # invoked separately by this class.
             g2c_request = dict(request.get('harness', {}))
-            g2c_request['scaffold'] = request.get('context', {})
+            g2c_request['scaffold'] = dict(request.get('context', {}))
             g2c_request.update(request.get('prompt', {}))
             # The build's tenant and remaining deadline reach every Phase A step
             # (G2C claims, the gateway, P0 and the dev_request it builds).
             if request.get('tenant_id'):
-                g2c_request.setdefault('tenant_id', request['tenant_id'])
+                # v1.22.0 (E2A-056): the build's tenant, never one that a panel names (__request_problem refuses it)
+                g2c_request['tenant_id'] = g2c_request['scaffold']['tenant_id'] = request['tenant_id']
             if deadline:
                 g2c_request['deadline_ms'] = deadline.to_remaining_ms()
             g2c_config = dict(config)
@@ -1209,6 +1378,9 @@ class AIDLCPipelineOrchestrator:
             if not generator_result.get('success', False):
                 failed_keys.append(generator_key)
                 result['phase_reached'] = 'FAILED_G2C_P0'
+                # v1.23.0 (E2A-062): G2C or P0 says that this same request can never pass
+                statuses = (generator_result.get('status'), (generator_result.get('scaffold_result') or {}).get('status'))
+                result['retryable'] = not _FINAL_PHASE_A & set(statuses)
                 return result
             result['phase_reached'] = 'G2C_P0_DONE'
             self.__persist_state(result, 'G2C_P0_DONE', config)
@@ -1231,7 +1403,7 @@ class AIDLCPipelineOrchestrator:
                         '(needs an inherited generator with a scaffold)')
                     return result
                 if request.get('tenant_id'):
-                    dev_request.setdefault('tenant_id', request['tenant_id'])
+                    dev_request['tenant_id'] = request['tenant_id']
                 result['dev_request'] = dev_request
                 # Validation tier before the workflow (BaseValidationService).
                 validator = config.get('a2c_validation_service') or DevPlatformValidationService()
@@ -1247,6 +1419,13 @@ class AIDLCPipelineOrchestrator:
                 result['sdlc_result'] = sdlc_result
                 self._log(message_log, correlation_id, 'INFO', 'phase_b_complete',
                            critic_score=(sdlc_result.get('critic_report') or {}).get('score'))
+                unfinished = _unfinished_phase_b(sdlc_result)
+                if unfinished:                   # v1.22.0 (E2A-053): A2C did nothing in this run
+                    failed_keys.append(generator_key)
+                    result['phase_reached'], result['a2c_wrote'] = 'FAILED_A2C', False
+                    result.setdefault('errors', []).append(unfinished)
+                    result['retryable'] = sdlc_result.get('status') == 'IN_PROGRESS'
+                    return result
                 if sdlc_result.get('errors'):
                     failed_keys.append(generator_key)
                     result['phase_reached'] = 'FAILED_A2C'
@@ -1261,7 +1440,8 @@ class AIDLCPipelineOrchestrator:
                 deadline.check('Phase C')
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
-                message_log=message_log, failed_keys=failed_keys)
+                message_log=message_log, failed_keys=failed_keys,
+                secret_scan_paths=self.__scan_paths(result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -1270,6 +1450,11 @@ class AIDLCPipelineOrchestrator:
             result['success'] = True
             self.__persist_state(result, 'E2A_VERIFIED', config)
 
+        except DehydrationInterrupt as d:
+            # v1.22.0 (E2A-040): the gate waits for a person. Nothing ran, and nothing failed
+            paused = str(d)
+            result['phase_reached'], result['retryable'] = 'AWAITING_APPROVAL', True
+            self._log(message_log, correlation_id, 'INFO', 'pipeline_paused', reason=paused)
         except AdmissionTimeout as e:
             # Overload, not a build failure: nothing ran, nothing to compensate
             # or dead-letter. The caller retries; the claim is released below.
@@ -1278,19 +1463,37 @@ class AIDLCPipelineOrchestrator:
             self._log(message_log, correlation_id, 'WARN', 'pipeline_rejected_overload', detail=str(e))
         except Exception as e:
             failed_keys.append(generator_key)
+            result['retryable'] = is_retryable(e)
+            result['failure'] = {'error': type(e).__name__, 'retryable': result['retryable']}
             self._handle_error(e, request, result, config,
                                 correlation_id=correlation_id, message_log=message_log)
         finally:
             if release_slot:
                 release_slot()
+            if not result['success']:
+                result.setdefault('retryable', True)
             if failed_keys:
-                self._send_to_dlq(failed_keys, config)
-                self.__trigger_compensation(result, config, correlation_id=correlation_id)
+                self._send_to_dlq(failed_keys, config, retryable=result['retryable'])
+            clean = True
+            if failed_keys and started:
+                # v1.22.0 (E2A-040): only a run that started Phase A may have something to undo. A refused
+                # request must not touch the project that an earlier build finished
+                clean = self.__trigger_compensation(result, config, correlation_id=correlation_id)
+                if result.get('files_may_remain'):       # v1.28.0 (E2A-099)
+                    self._log(message_log, correlation_id, 'WARN', 'pipeline_files_may_remain',
+                              files=result['files_may_remain'])
             if owned:      # settle AFTER compensation, so the key is never claimable mid-cleanup
                 kw = dict(config=config, tenant_id=tenant_id, owner=correlation_id)
                 if result['success']:
                     store.complete(claim_key, {'phase_reached': result['phase_reached']}, **kw)
+                elif not clean:                  # v1.22.0 (E2A-055): leftovers: a person looks first
+                    store.fail(claim_key, retryable=False, outcome=PhysicalOutcome.UNKNOWN, **kw)
                 else:
+                    # The claim key is the project (name, runtime, build tool, platform), not the
+                    # request: settling it FAILED_FINAL would refuse the developer's corrected request
+                    # (a new fingerprint -> CONFLICT) forever. So the claim stays retryable, and the
+                    # result and the dead-letter entry say when the same request cannot pass
+                    # (result['retryable'] is False: do not redeliver it unchanged).
                     store.fail(claim_key, retryable=True, **kw)
             obs_engine = config.get('observability_engine')
             if obs_engine:
@@ -1312,7 +1515,10 @@ class AIDLCPipelineOrchestrator:
                 f"{ctx.get('build_tool','?')}:{ctx.get('platform','?')}")
 
     def __fingerprint(self, request) -> str:
-        body = {'context': request.get('context', {}), 'a2c_sdlc': request.get('a2c_sdlc', {})}
+        # v1.22.0 (E2A-054): the whole request; what only says where or how long is not content
+        volatile = ('deadline', 'deadline_ms', 'output_path', 'tenant_id', 'correlation_id')
+        body = {panel: {k: v for k, v in (request.get(panel) or {}).items() if k not in volatile}
+                for panel in ('context', 'harness', 'prompt', 'a2c_sdlc')}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
     def __persist_state(self, result, phase, config):
@@ -1336,7 +1542,11 @@ class AIDLCPipelineOrchestrator:
             raise ConcurrencyConflict(f"pipeline state for {result['correlation_id']} changed concurrently")
 
     def __request_problem(self, request) -> Optional[str]:
-        """A requested phase that cannot run makes the request invalid."""
+        """A requested phase that cannot run, or a second tenant, makes the request invalid."""
+        for panel in ('context', 'harness', 'prompt'):
+            named = (request.get(panel) or {}).get('tenant_id')
+            if named and named != request.get('tenant_id'):
+                return f"{panel}.tenant_id is not the tenant of this build: name the tenant once, as tenant_id"
         if request.get('a2c_sdlc', {}).get('enabled'):
             gtype = request.get('harness', {}).get('generator_type')
             if gtype not in INHERITED_GENERATOR_TYPES:
@@ -1344,9 +1554,56 @@ class AIDLCPipelineOrchestrator:
                         f"({' or '.join(INHERITED_GENERATOR_TYPES)}), got {gtype!r}")
         return None
 
+    def __static_pipeline_problem(self, config) -> Optional[str]:
+        """v1.23.0 (E2A-016): Phase C must check something, or E2A_VERIFIED means nothing."""
+        static_pipeline = config.get('static_pipeline')
+        if static_pipeline is None:
+            return ("config['static_pipeline'] is missing: pass a subclass of AIDLCStaticPipeline that checks the "
+                    'generated project')
+        missing = [name for name in _PHASE_C_CHECKS if isinstance(static_pipeline, AIDLCStaticPipeline)
+                   and getattr(type(static_pipeline), name) is getattr(AIDLCStaticPipeline, name)]
+        if missing:
+            return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
+        return None
+
+    def __scan_paths(self, result, config) -> List[str]:
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A and A2C report for
+        this build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the
+        build. The project folder is read without the folders of _NOT_WRITTEN at its top, and without following a
+        link to a folder. What was therefore not read, and a scan that finds no file at all, is a WARN entry."""
+        if not resolve_config('secret_scan_paths', config):
+            return []                                    # [] switches the built-in scan off, as before
+        made = result.get('generator_result') or {}
+        root = (made.get('scaffold_result') or {}).get('project_root')
+        found, unread = {}, []                           # resolved path -> path, so that each file is read once
+        for name in (root, *(made.get('generated_files') or ()), made.get('abstract_class_path'), *_a2c_files(result)):
+            if name:
+                files, missed = _files_below(Path(name), _NOT_WRITTEN if name == root else frozenset())
+                unread += missed
+                for path in files:
+                    found.setdefault(path.resolve(), str(path))
+        warn = lambda event, **more: self._log(result['message_log'], result['correlation_id'], 'WARN', event, **more)
+        if unread:
+            warn('secret_scan_not_read', folders=sorted(set(unread)))
+        if not any(path.is_file() for path in found):
+            warn('secret_scan_read_nothing', detail='no reported file is on this machine; implement '
+                 '_run_static_security_scans() for the place where they are')
+        return list(found.values())
+
     def __trigger_compensation(self, result, config, correlation_id=None):
+        """Undo what this run wrote. False when the clean-up itself failed (v1.22.0, E2A-055): the caller
+        still gets the build's result, with both errors, and the project's claim becomes UNKNOWN."""
         compensator = config.get('saga_compensator') or AIDLCSagaCompensator()
-        compensator.compensate(result, config, correlation_id=correlation_id)
+        try:
+            result['compensation'] = compensator.compensate(result, config, correlation_id=correlation_id)
+            return True
+        except Exception as error:
+            logging.exception('[AIDLCPipelineOrchestrator][%s] the clean-up failed', correlation_id)
+            result['retryable'] = False
+            result.setdefault('errors', []).append(
+                f'the clean-up failed ({type(error).__name__}: {error}): files of this build may remain. Check the '
+                f"project folder, then settle the claim aidlc:{result.get('build_key')} (fail with retryable=True)")
+            return False
 
     def _log(self, message_log, correlation_id, level, event, **fields):
         if message_log is None:
@@ -1356,10 +1613,12 @@ class AIDLCPipelineOrchestrator:
                              'class': type(self).__name__, **fields})
 
     def _send_to_dlq(self, failed_keys, config=None, **kwargs):
+        """kwargs: retryable (E2A v1.9.1) -- False when resending the same request cannot pass."""
         config = config or {}
         queue_url = resolve_config('dlq_queue_url', config)
         if queue_url and failed_keys:
-            logging.warning(f'DLQ dispatch -> {queue_url}: {failed_keys}')
+            logging.warning(f'DLQ dispatch -> {queue_url}: {failed_keys} '
+                            f'(retryable={kwargs.get("retryable", True)})')
 
     def _handle_error(self, error, request, result, config=None, **kwargs):
         logging.error(f"[AIDLCPipelineOrchestrator][{kwargs.get('correlation_id')}] {error}")
@@ -1401,6 +1660,72 @@ class _ArtifactRegistryAdapter:
         return bool(res.committed)
 
 
+# statuses of G2C and P0 that say: another request, an earlier one, or nobody wrote this
+_NOT_OURS = frozenset({'conflict', 'in_progress', 'recovery_required', 'replay', 'failed_final'})
+# ... and those that say: do not send the same request again
+_FINAL_PHASE_A = frozenset({'critic_threshold_not_met', 'failed_final', 'conflict', 'recovery_required'})
+
+
+def _unfinished_phase_b(sdlc_result) -> Optional[str]:
+    """Why A2C's answer is no finished work: SDLCWorkflow answers a claim that it does not own with a
+    status and without errors. None for a finished run, or a replay that carries its response."""
+    status = sdlc_result.get('status')
+    if status == 'REPLAYED':
+        return None if sdlc_result.get('response') else 'A2C replayed an earlier run that stored no response'
+    if status in ('FAILED_FINAL', 'CONFLICT', 'IN_PROGRESS', 'RECOVERY_REQUIRED'):
+        return {'FAILED_FINAL': 'A2C refused this project before and will not run it again (FAILED_FINAL): '
+                                'correct the request and release its claim',
+                'CONFLICT': 'A2C holds this project for a different request (CONFLICT)',
+                'IN_PROGRESS': 'another run of A2C works on this project (IN_PROGRESS): try again later',
+                'RECOVERY_REQUIRED': 'an earlier run of A2C stopped half-way (RECOVERY_REQUIRED): check its files, '
+                                     'then settle its claim'}[status]
+    return None
+
+
+# folders at the top of a project that hold installed packages, history or build output, not what a build wrote
+_NOT_WRITTEN = frozenset({'.venv', 'venv', 'node_modules', '.git', 'target', '__pycache__'})
+
+
+def _files_below(path: Path, skip=frozenset()) -> tuple:
+    """(files, folders that were not read). The path itself, or for a folder its files, without the folders named in
+    `skip` at its top. A link to a folder is not followed: it is one that was not read, unless its target is read
+    anyway. So is a folder that cannot be opened."""
+    if not path.is_dir():
+        return [path], []
+    top, files, unread = path.resolve(), [], []
+    for folder, below, names in os.walk(path, onerror=lambda e: unread.append(str(e.filename))):
+        if Path(folder) == path:
+            below[:] = [name for name in below if name not in skip]
+        for link in (Path(folder) / name for name in below):
+            if link.is_symlink():
+                target = link.resolve()
+                inside = target.relative_to(top).parts if target.is_relative_to(top) else None
+                if inside is None or (inside and inside[0] in skip):
+                    unread.append(str(link))
+        files += [Path(folder) / name for name in names]
+    return sorted(files), unread
+
+
+def _flat(*lists) -> List[str]:
+    return list(dict.fromkeys(name for names in lists for name in names))
+
+
+def _a2c_files(result) -> List[str]:
+    """The files that A2C reports as written in this run, with the project's folder."""
+    done = result.get('sdlc_result') or {}
+    if done.get('status') == 'REPLAYED':         # an earlier run wrote them
+        return []
+    root = (result.get('dev_request') or {}).get('project_root')
+    names = done.get('artifacts') or (done.get('response') or {}).get('artifacts') or ()
+    return [str(Path(root) / name) if root else str(name) for name in names]
+
+
+def _left_text(fields) -> str:
+    """The end of a dead-letter line: the files that may remain, if there are any."""
+    left = fields.get('files_may_remain')
+    return f' files_may_remain={left}' if left else ''
+
+
 class AIDLCSagaCompensator:
     """PRIMARY class — compensate() is the single public entry point.
     Scoped so it only ever reverts artifacts this specific build produced.
@@ -1412,44 +1737,75 @@ class AIDLCSagaCompensator:
     Deleting an orphaned abstract class is opt-in
     (config['compensation_delete_orphan_abstract']) and allowed only to the
     build that created it fresh, after the last reference is released; G2C
-    and P0 report a replay whose output is missing as recovery_required."""
+    and P0 report a replay whose output is missing as recovery_required.
+
+    The five hooks that delete or revert know nothing of the project's storage: a project
+    implements them. Until then the report says ..._not_implemented, and the files are still
+    there (v1.23.0, E2A-017). result['files_may_remain'] and the dead-letter entry of the clean-up then
+    name them (v1.28.0, E2A-099), also when a hook fails. Outputs that the rule above keeps are not named."""
 
     def compensate(self, result: 'AIDLCPipelineResult', config: Dict[str, Any] = None,
                     correlation_id: str = None, **kwargs) -> Dict[str, Any]:
         config = config or {}
         phase = result.get('phase_reached', 'QUEUED')
         gr = result.get('generator_result') or {}
-        actions: List[str] = []
+        key = result.get('build_key')
+        steps: List[tuple] = []                  # (hook, the files that it should delete)
+        unreported: List[str] = []               # what no hook knows of either
 
         if phase in ('QUEUED', 'FAILED_G2C_P0'):
             # Delete only what no settled claim vouches for: a scaffold whose
             # P0 step did not succeed, and the inherited class of a failed
             # generation (written only if the failure came after the write).
-            if not (gr.get('scaffold_result') or {}).get('success'):
-                actions.append(self._delete_scaffold(result, config))
-            actions.append(self._delete_inherited_class(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            # v1.22.0 (E2A-040): a missing or foreign result proves nothing. Delete only what this run
+            # reports as its own failed work: a claim that somebody else holds is not ours to clean up.
+            scaffold = gr.get('scaffold_result')
+            if scaffold and not scaffold.get('success') and scaffold.get('status') not in _NOT_OURS:
+                root = scaffold.get('project_root')
+                steps.append((self._delete_scaffold, [root or f'the scaffold of {key} (no path was reported)']))
+            if gr.get('generated_files') and not gr.get('replayed') and gr.get('status') not in _NOT_OURS:
+                steps.append((self._delete_inherited_class,
+                              [f for f in gr['generated_files'] if f != gr.get('abstract_class_path')]))
+            if not gr:
+                unreported.append(f'files of {key} (Phase A stopped without a report)')
 
         elif phase == 'G2C_P0_DONE':
             # Phase C failed with no Phase B: scaffold and classes are valid,
             # replayable outputs — keep them; release this build's reference.
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            if result.get('dev_request') and 'sdlc_result' not in result:
+                unreported.append(f"files of A2C in {result['dev_request'].get('project_root') or key} "
+                                  '(Phase B stopped without a report)')
 
         elif phase == 'FAILED_A2C':
             # Scaffold + G2C classes are valid on their own — keep them.
             # Only the A2C-generated Terraform/CI-CD/business-logic files
             # and the ephemeral Git branch are reverted.
-            actions.append(self._delete_a2c_artifacts(result, config))
-            actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            if result.get('a2c_wrote', True):    # v1.22.0: not the files of the run that holds A2C's claim
+                steps += [(self._delete_a2c_artifacts, _a2c_files(result)), (self._revert_git_branch, [])]
 
         elif phase == 'A2C_DONE':
             # Phase C (static verification) failed after A2C succeeded —
             # revert only the staged A2C commit; scaffold and classes stand.
-            actions.append(self._revert_git_branch(result, config))
-            actions.append(self._delete_abstract_class_if_orphaned(result, config))
+            steps.append((self._revert_git_branch, _a2c_files(result)))
 
-        self._route_to_dlq(result, config, correlation_id=correlation_id)
+        if phase in ('QUEUED', 'FAILED_G2C_P0', 'G2C_P0_DONE', 'FAILED_A2C', 'A2C_DONE'):
+            shared = gr.get('abstract_class_path') if config.get('compensation_delete_orphan_abstract') else None
+            steps.append((self._delete_abstract_class_if_orphaned, [shared] if shared else []))
+
+        # Every file is named before the first hook runs, and taken out when its hook has dealt with it:
+        # so the list is right also when a hook fails.
+        actions: List[str] = []
+        pending = [[str(f) for f in files] for _, files in steps]
+        try:
+            for i, (hook, _) in enumerate(steps):
+                actions.append(hook(result, config))
+                if not str(actions[-1]).endswith('_not_implemented'):
+                    pending[i] = []
+        finally:
+            left = _flat(unreported, *pending)
+            if left:
+                result['files_may_remain'] = left
+            self._route_to_dlq(result, config, correlation_id=correlation_id)
         return {'phase_compensated': phase, 'actions': actions}
 
     def _delete_scaffold(self, result, config) -> str:
@@ -1504,7 +1860,7 @@ class AIDLCSagaCompensator:
     def _route_to_dlq(self, result, config, **kwargs) -> None:
         queue_url = resolve_config('dlq_queue_url', config)
         if queue_url:
-            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}")
+            logging.warning(f"DLQ (compensation) -> {queue_url}: {result.get('build_key')}" + _left_text(result))
 ```
 
 ---

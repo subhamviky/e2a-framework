@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.24.0`).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.28.0`).
 
 | Module | What it gives you |
 |---|---|
@@ -23,6 +23,9 @@ Effects happen only in `act`, through `io_modify` (material tools, always with a
 accepted evaluation and before the deadline. `run` never throws on a hook error: a refusal goes to
 `state.refusal`, an error to `state.errors`. Entry points are `final` and hooks `protected`, so the
 compiler enforces what `e2a.conformance` checks in Python (R1, R2).
+
+An agent with a model step implements `evaluateOutput` and `fallback`. If one of them is missing, the run
+ends with an error that names it, before the model is called (v1.28.0).
 
 ## One posting per request
 
@@ -54,6 +57,14 @@ The step that posts after an approval must not call a model: `buildMessages` ret
 
 **The tool policy (v1.24.0).** Where `Governance` has a tool policy, it has to name every agent that uses a tool, by the exact `name()` of the agent. An agent that it does not name gets no tool. An empty policy limits nobody.
 
+**The firewall (v1.28.0).** `FirewallStage` searches every text of the state for its patterns, nested ones too: an email body, a line of an order, a record. The maximum length still applies only to `fields`. If a field may contain such a sentence on purpose, for example a policy text of your own, trust it by name; a dot goes one level down:
+
+```java
+new FirewallStage(patterns, 4000, List.of("text"), List.of("policy_text", "mail.signature"));
+```
+
+Maps, collections, arrays and records are searched field by field, any other object as its `toString()`. A class without a `toString()` cannot be searched: pass its content as a map or a record. If `toString()` fails, the request is refused, unless the field is trusted. Not searched: numbers outside `fields`, single-word identifiers such as `tenant_id`, the runtime's `steps` and `refusal`, and the `response` and `errors` that an earlier agent of the same run wrote.
+
 **The lease.** `e2a.idempotency.lease` (Spring, default `PT5M`) says how long a claim may stay in progress. Keep it longer than your slowest command.
 
 ## Using it
@@ -64,7 +75,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.24.0
+    ref: v1.28.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -73,7 +84,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.24.0</version>
+    <version>1.28.0</version>
 </dependency>
 ```
 

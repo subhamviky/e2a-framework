@@ -20,11 +20,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
-from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
+from .core import (DLP_MARKER, AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
 from .llm_types import ModelResult, Usage, estimate_message_tokens
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
+from .stages import _mask_nested
 from .config import is_set, resolve_config
 from .observability import open_span
 from .resilience import ResiliencePolicy
@@ -40,9 +41,6 @@ from ._propagation import _PropagationMixin
 # Subclasses implement ONLY vendor wire transport (the two
 # _dispatch_upstream_* hooks) — nothing else is vendor-specific.
 # ==================================================
-
-DLP_MARKER = '[REDACTED_BY_E2A_DLP]'
-
 
 def _luhn_valid(candidate: str) -> bool:
     digits = [int(c) for c in candidate if c.isdigit()]
@@ -213,8 +211,9 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
           `fallback_from`; a service that declares `refusal_fallback_server` falls back on its
           own side, so E2A takes no refusal route for it;
         * the result is enriched for telemetry (`_record_telemetry`), with `cost_usd` from
-          `model_price_table` when the model is priced."""
-        route_depth = kwargs.pop('_e2a_route_depth', 0)
+          `model_price_table` when the model is priced. An answer of a route is recorded once, with
+          the tokens and the price of the model that gave it (v1.28.0, E2A-085)."""
+        route_depth, route = kwargs.pop('_e2a_route_depth', 0), kwargs.pop('_e2a_route', None) or {}
         telemetry_ctx = {'agent': kwargs.pop('agent_name', None), 'step': kwargs.pop('workflow_step', None)}
         cfg = {**self._config, **(config or {})}
         failed_keys = failed_keys if failed_keys is not None else []
@@ -224,11 +223,16 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                                          message_log, failed_keys, deadline, **kwargs)
             if route_depth == 0 and payload.get('status') in ('FAILED', 'REFUSED'):
                 routed = await self.__route(payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
-                                            tenant_id, message_log, failed_keys, deadline, kwargs)
+                                            tenant_id, message_log, failed_keys, deadline, kwargs, telemetry_ctx)
                 if routed is not None:
                     del failed_keys[failed_before:]          # the routed answer stands: no failed key
-                    payload = routed
-            span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
+                    # v1.28.0 (E2A-085): the routed call has recorded its tokens, cost and model itself
+                    span.set_attributes({'e2a.status': routed.get('status'),
+                                         'e2a.fallback_from': routed['fallback_from']['model_id']})
+                    return routed
+            if route and payload.get('status') == 'SUCCESS':
+                payload['fallback_from'] = route['fallback_from']
+            span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx, route.get('prices')))
             if payload.get('status') == 'FAILED':
                 span.record_error(str(payload.get('error_type')), payload.get('error'))
             return payload
@@ -243,7 +247,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             'e2a.workflow_step': telemetry_ctx.get('step')})
 
     async def __route(self, payload, messages, config, cfg, correlation_id, io_config, idempotency_key,
-                      tenant_id, message_log, failed_keys, deadline, kwargs):
+                      tenant_id, message_log, failed_keys, deadline, kwargs, telemetry_ctx):
         kind = 'refusal' if payload.get('status') == 'REFUSED' else payload.get('error_kind')
         if kind == 'refusal' and 'refusal_fallback_server' in capabilities_of(self, cfg):
             return None                                     # the provider already fell back
@@ -257,20 +261,29 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             call = {k: v for k, v in kwargs.items() if k != 'model_id'}
             if route.get('to'):
                 call['model_id'] = route['to']
+            # what the record of that call needs from this service; the target's own settings win
+            fallback_from = {'model_id': self._resolve_param('model_id', cfg, kwargs), 'reason': kind,
+                             'service': type(self).__name__}
+            call.update({k: v for k, v in (('agent_name', telemetry_ctx.get('agent')),
+                                           ('workflow_step', telemetry_ctx.get('step'))) if v is not None})
+            call['_e2a_route'] = {'fallback_from': fallback_from,
+                                  'prices': self._resolve_param('model_price_table', cfg, kwargs)}
+            engine = cfg.get('observability_engine')
+            if engine is not None and {**target._config, **(config or {})}.get('observability_engine') is None:
+                config = dict(config or {}, observability_engine=engine)
             for _ in range(max(1, int(route.get('max_attempts', 1)))):
                 routed = await target.process_inference(
                     messages, config, correlation_id, io_config, idempotency_key, tenant_id, message_log,
                     failed_keys, deadline, _e2a_route_depth=1, **call)
                 if routed.get('status') == 'SUCCESS':
-                    routed['fallback_from'] = {'model_id': self._resolve_param('model_id', cfg, kwargs),
-                                               'reason': kind, 'service': type(self).__name__}
+                    routed['fallback_from'] = fallback_from
                     self._log(message_log, correlation_id, 'WARN', 'llm_fallback_route', reason=kind,
                               to=route.get('to') or type(target).__name__)
                     return routed
             return None                                     # first matching route only
         return None
 
-    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx) -> Dict[str, Any]:
+    def __telemetry(self, payload, cfg, kwargs, tenant_id, telemetry_ctx, route_prices=None) -> Dict[str, Any]:
         usage = payload.get('usage') or {}
         model = self._resolve_param('model_id', cfg, kwargs)
         attributes = {
@@ -278,15 +291,16 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             'e2a.agent': telemetry_ctx.get('agent'), 'e2a.workflow_step': telemetry_ctx.get('step'),
             'e2a.status': payload.get('status'), 'e2a.fallback_from': (payload.get('fallback_from') or {}).get('model_id'),
             'e2a.refusal_category': (payload.get('refusal') or {}).get('category') or None,
-            'gen_ai.request.model': (payload.get('fallback_from') and kwargs.get('model_id')) or model,
+            'gen_ai.request.model': model,
             'gen_ai.response.finish_reasons': payload.get('stop_reason'),
             'gen_ai.usage.input_tokens': usage.get('input_tokens'),
             'gen_ai.usage.output_tokens': usage.get('output_tokens'),
             'e2a.usage.cache_read_tokens': usage.get('cache_read_tokens'),
             'e2a.usage.cache_write_tokens': usage.get('cache_write_tokens'),
+            'e2a.usage.estimated': usage.get('estimated'),
         }
-        prices = (self._resolve_param('model_price_table', cfg, kwargs) or {}).get(model)
-        if prices and payload.get('status') == 'SUCCESS':
+        prices = (self._resolve_param('model_price_table', cfg, kwargs) or {}).get(model) or (route_prices or {}).get(model)
+        if prices and payload.get('status') == 'SUCCESS' and not payload.get('cached_semantic_hit'):
             inp = usage.get('input_tokens') if usage else payload.get('tokens_used', 0)
             out = usage.get('output_tokens', 0) if usage else 0
             in_price = float(prices.get('input_per_mtok') or 0)
@@ -362,14 +376,23 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             self.__sanitize_prompts(messages)
 
             tools = kwargs.get('tools')
+            dlp_on = self._resolve_param('dlp_enabled', cfg, kwargs)
             use_cache = (self._resolve_param('enable_semantic_cache', cfg, kwargs)
                          and not kwargs.get('bypass_cache', False) and not tools)
             if use_cache:
                 cached = await self._check_semantic_cache(
                     messages, cfg, tenant_id=tenant_id, **self.__extras(kwargs))
                 if cached:
-                    hit = dict(cached, correlation_id=correlation_id, tenant_id=tenant_id,
-                               cached_semantic_hit=True, tokens_used=0)
+                    # v1.28.0 (E2A-096): the tokens, cost and route belong to the call that was stored, not to this one
+                    spent = ('usage', 'cost_usd', 'fallback_from')
+                    meta = {k: v for k, v in (cached.get('metadata') or {}).items() if k not in spent}
+                    hit = dict({k: v for k, v in cached.items() if k not in spent},
+                               correlation_id=correlation_id, tenant_id=tenant_id, cached_semantic_hit=True,
+                               tokens_used=0, metadata=dict(meta, tokens_used=0))
+                    if dlp_on:                           # an entry of an older version may hold it unmasked
+                        problems, _ = self.__mask_and_check(hit, kwargs.get('response_schema'), [])
+                        if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
+                            raise StructuredOutputInvalid('structured output does not match the schema: ' + '; '.join(problems[:3]))
                     self._log(message_log, correlation_id, 'INFO', 'llm_semantic_cache_hit',
                               latency=round(time.time() - start, 3))
                     return hit
@@ -441,8 +464,12 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             payload = self.__as_payload(raw, prepared, kwargs.get('response_schema'), model_id, cache_handle is not None,
                                         correlation_id, tenant_id, cfg)
             problems = self.__check_structured(payload, kwargs.get('response_schema'))
-            if self._resolve_param('dlp_enabled', cfg, kwargs) and 'text' in payload:
-                payload['text'], payload['dlp_redactions'] = self._redact_sensitive(payload['text'])
+            if dlp_on:
+                count = 0
+                if 'text' in payload:
+                    payload['text'], count = self._redact_sensitive(payload['text'])
+                problems, inside = self.__mask_and_check(payload, kwargs.get('response_schema'), problems)
+                payload['dlp_redactions'] = max(count, inside)
             self.__settle_quota(quota, dispatched, used=payload['tokens_used'])
             quota = None
             if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
@@ -470,10 +497,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             if key not in failed_keys:
                 failed_keys.append(key)
             self._handle_error(e, messages, cfg, **common, failed_keys=failed_keys)
-            payload = {'status': 'FAILED', 'correlation_id': correlation_id,
-                       'tenant_id': tenant_id, 'error': str(e),
-                       'error_type': type(e).__name__, 'error_kind': self._classify_error(e).kind,
-                       'physical_success': False, 'tokens_used': 0}
+            payload = self.__failed(e, correlation_id, tenant_id)
         self._log(message_log, correlation_id, 'INFO', 'llm_inference_complete',
                   latency=round(time.time() - start, 3),
                   llm_tokens_used=payload.get('tokens_used', 0),
@@ -619,9 +643,10 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 payload = self.__as_payload(raw, prepared, schema, model_id, False, correlation_id, tenant_id, cfg)
                 if metadata.get('tokens_used') is not None or raw.get('usage'):
                     used = payload['tokens_used']
-                if dlp_on:
-                    payload['dlp_redactions'] = redacted[0]
                 problems = self.__check_structured(payload, schema)
+                if dlp_on:
+                    problems, inside = self.__mask_and_check(payload, schema, problems)
+                    payload['dlp_redactions'] = max(redacted[0], inside)
                 if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
                     raise StructuredOutputInvalid('structured output does not match the schema: ' + '; '.join(problems[:3]))
         except DehydrationInterrupt:
@@ -638,6 +663,9 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 if key not in failed_keys:
                     failed_keys.append(key)
                 self._handle_error(e, messages, cfg, **common, failed_keys=failed_keys)
+                # v1.28.0 (E2A-093): the call is recorded as process_inference records a failed or refused one
+                lost = (self.__refused if isinstance(e, ModelRefusal) else self.__failed)(e, correlation_id, tenant_id)
+                span.set_attributes(self.__telemetry(lost, cfg, kwargs, tenant_id, telemetry_ctx))
                 raise
         finally:
             # runs on completion, failure, cancellation and aclose()
@@ -646,8 +674,10 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                       latency=round(time.time() - start, 3), chars_emitted=emitted,
                       **({'status': payload['status'], 'stop_reason': payload.get('stop_reason'),
                           'llm_tokens_used': payload['tokens_used']} if payload else {}))
-        if payload is None:                              # the adapter reported nothing about the call
-            span.set_attributes({'e2a.status': 'SUCCESS'})
+        if payload is None:                              # the adapter reported nothing about the call: estimates
+            done = {'status': 'SUCCESS', 'correlation_id': correlation_id, 'usage': {
+                'input_tokens': sum(self._estimate_tokens(m) for m in prepared), 'output_tokens': used, 'estimated': True}}
+            span.set_attributes(self.__telemetry(done, cfg, kwargs, tenant_id, telemetry_ctx))
             return
         span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
         if include_result:
@@ -793,6 +823,11 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 return DLP_MARKER
             text = pattern.sub(_sub, text)
         return text, count
+
+    def _redact_structured(self, value: Any):
+        """Egress DLP for parsed output (v1.28.0, E2A-091): _redact_sensitive() on every text in it, at any
+        depth. Field names, numbers and the structure stay. Returns (redacted_value, redaction_count)."""
+        return _mask_nested(value, self._redact_sensitive)
 
     def _classify_error(self, error: BaseException) -> ErrorClass:
         """Hook (v1.5.1): what kind of failure the upstream call raised, which decides
@@ -986,6 +1021,26 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             await self._release_shared_quota(tokens, tenant_id, config)   # local admission failed: give the fleet quota back
             raise
 
+    def __mask_structured(self, payload) -> int:
+        """Mask the parsed output, and the schema errors that quote it. The number of redactions in the output."""
+        if 'schema_errors' in payload:
+            payload['schema_errors'], _ = self._redact_structured(payload['schema_errors'])
+        if 'structured_output' not in payload:
+            return 0
+        payload['structured_output'], count = self._redact_structured(payload['structured_output'])
+        return count
+
+    def __mask_and_check(self, payload, schema, problems):
+        """Mask the parsed output, and check it again: a masked value may no longer be what the schema asks for, and
+        the caller acts on the masked one. Returns (schema errors, number of redactions)."""
+        count = self.__mask_structured(payload)
+        if problems:
+            return payload['schema_errors'], count
+        if count and self.__check_structured(payload, schema):
+            payload['schema_errors'] = [f'{p} (after the data-loss filter masked it)' for p in payload['schema_errors']]
+            return payload['schema_errors'], count
+        return [], count
+
     @staticmethod
     def __check_structured(payload, schema) -> List[str]:
         """v1.6.1 (P9): every structured result is checked against the schema that was asked
@@ -1074,6 +1129,12 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         if payload.get('stop_reason') == 'max_tokens':
             payload['truncated'] = True          # v1.6.0: the answer was cut by the token limit
         return payload
+
+    def __failed(self, error, correlation_id, tenant_id) -> Dict[str, Any]:
+        return {'status': 'FAILED', 'correlation_id': correlation_id,
+                'tenant_id': tenant_id, 'error': str(error),
+                'error_type': type(error).__name__, 'error_kind': self._classify_error(error).kind,
+                'physical_success': False, 'tokens_used': 0}
 
     @staticmethod
     def __refused(refusal, correlation_id, tenant_id) -> Dict[str, Any]:

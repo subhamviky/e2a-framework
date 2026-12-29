@@ -2,20 +2,23 @@
 !include ../../common/style.puml
 title Foundation and cross-cutting classes
 abstract class BaseGovernanceFramework <<injected: governance_engine>> {
+  +stages : list / tool_policy : dict
   +enforce_governance_gate(state, io_config, config, **kw) : dict
   +redact_response(state, response, config, **kw) : dict
-  -__enforce_token_budget(state, io_config)
+  -__enforce_token_budget(state, io_config, config)
   -__trigger_dehydration(state, config, **kw)
-  #{abstract} _check_execution_capacity(state, io_config, config, **kw) : bool
-  #{abstract} _evaluate_dependency_health(config, **kw) : bool
-  #{abstract} _execute_semantic_firewall(state, config, **kw) : dict
-  #{abstract} _redact_output_fields(state, response, config, **kw) : dict
-  #{abstract} _verify_sandbox_profile(config, **kw)
-  #{abstract} _circuit_breaker(failures, config, **kw) : bool
-  #{abstract} _dehydrate_state_to_perimeter(state, cid, tenant_id, config)
+  #_check_execution_capacity(state, io_config, config, **kw) : bool
+  #_evaluate_dependency_health(config, **kw) : bool
+  #_execute_semantic_firewall(state, config, **kw) : dict
+  #_redact_output_fields(state, response, config, **kw) : dict
+  #_verify_sandbox_profile(config, **kw)
+  #_circuit_breaker(failures, config, **kw) : bool
+  #_dehydrate_state_to_perimeter(state, cid, tenant_id, config)
 }
 abstract class BaseObservability <<injected: observability_engine>> {
   +record_telemetry(message_log, correlation_id, config, **kw)
+  +record_inference(attributes, config, **kw)
+  +span(kind, name, attributes) : SpanHandle
   -__extract_metrics(enriched_logs) : dict
   #{abstract} _ship_logs() / _emit_metrics() / _export_traces()
   #_emit_counter() / _emit_histogram() / _emit_gauge()

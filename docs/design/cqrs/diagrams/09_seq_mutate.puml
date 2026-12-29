@@ -28,13 +28,12 @@ alt key is not None and transactional_store bound
     CMD --> O : raise ConcurrencyConflict
   end
 end
-CMD -> H : _execute_outbox_commit(processed_dto)
-CMD -> H : _synchronize_cache(processed_dto)
+CMD -> H : _execute_outbox_commit(processed_dto)\n(fails after a versioned commit: outcome UNKNOWN, re-raised)
+CMD -> H : _synchronize_cache(processed_dto)\n(a failure is logged as cache_sync_failed)
 H -> CA : evict / hydrate affected key
 CMD -> CMD : latency vs max_latency (scope CQRS, 1.0 s)
-alt latency > max_latency
-  CMD --> O : raise NFRViolationError
-else within SLO
-  CMD --> O : processed_dto.dict()
+opt latency > max_latency
+  CMD -> CMD : log command_latency_slo_breached (already saved, so not raised)
 end
+CMD --> O : processed_dto.dict()
 @enduml

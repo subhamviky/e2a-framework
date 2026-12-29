@@ -140,19 +140,19 @@ Method Contract Table
 
 | **Access** | **Signature**                                                                                                                                               | **Config / kwargs keys**               | **Purpose**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 |------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| PUBLIC     | run(state, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, **kwargs) -> Dict | any config key; any kwarg              | Template method. Calls all protected methods in fixed sequence. Receives and forwards propagation fields; does not re-generate correlation_id if one is supplied. Assumes state has already passed BaseValidationService.validate() (Section 2.2) — run() no longer validates its own input. Immediately before this step, run() checks config['governance_engine']: if a BaseGovernanceFramework instance is configured, run() calls its enforce_governance_gate() (Section 2.11) instead of _apply_policy(); a DehydrationInterrupt raised from that call is re-raised unchanged, for BaseWorkflow to catch. After the LLM call, run() also tracks this call's token usage via the private __track_usage() helper below (feeding state['cumulative_tokens_used'], which the governance gate's token-budget check reads on the next call) and, once a response is set, measures total elapsed latency against max_latency, logging a single agent_run_complete entry to message_log either way and raising NFRViolationError only on a breach. |
+| PUBLIC     | run(state, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, **kwargs) -> Dict | any config key; any kwarg              | Template method. Calls all protected methods in fixed sequence. Receives and forwards propagation fields; does not re-generate correlation_id if one is supplied. Assumes state has already passed BaseValidationService.validate() (Section 2.2) — run() no longer validates its own input. Immediately before this step, run() checks config['governance_engine']: if a BaseGovernanceFramework instance is configured, run() calls its enforce_governance_gate() (Section 2.11) instead of _apply_policy(); a DehydrationInterrupt raised from that call is re-raised unchanged, for BaseWorkflow to catch. After the LLM call, run() also tracks this call's token usage via the private __track_usage() helper below (feeding state['cumulative_tokens_used'], which the governance gate's token-budget check reads on the next call) and, once a response is set, measures total elapsed latency against max_latency, logging a single agent_run_complete entry to message_log either way. A breach is recorded in state['slo_breached'] and logged as agent_latency_slo_breached; it is not raised (v1.1.2). |
 | PROTECTED  | _build_messages(state, config, **common, **kwargs) -> list                                                                                            | prompt_template, role                  | Enforce governance: retries, circuit breakers, approval gates, redaction. Used only as the fallback when no governance_engine is configured — the preferred, centrally-enforced path is BaseGovernanceFramework.enforce_governance_gate() (Section 2.11). This is also where a tool call is triggered via _resolve_tool_call() (Section 2.8) when this fallback path runs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | PROTECTED  | _apply_policy(state, config, **common, **kwargs) -> None                                                                                              | retry_policy, circuit_breaker_config   | Enforce governance: retries, circuit breakers, approval gates, redaction. This is also where a tool call is triggered via _resolve_tool_call() (Section 2.8).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | PROTECTED (mixin) | _infer(messages, config, common, **kwargs) -> dict | llm_service, model_id, max_output_tokens, temperature | Base-owned bridge to config['llm_service'] (Section 2.18), shared by BaseAgent and LLMOnlyAgent. Runs the service's async process_inference() on one process-wide background event loop, so the service's semaphores and token bucket are always bound to the same loop whatever thread the agent runs on. The bridge wait is bounded — by the request deadline when one exists, otherwise by llm_max_latency + permit_timeout + quota_timeout + 1 second — and on expiry or interrupt the coroutine is cancelled rather than left running (Section 2.19.2). A FAILED inference raises, so run()'s normal except path (failed_keys + _handle_error) applies; async callers use the awaitable twin _infer_async(). Replaces the former private __llm_call(): there is no model dispatch code in BaseAgent. |
 | PRIVATE    | __track_usage(messages, response, config=None, **kwargs) -> int                                                                                        | —                                      | Base-owned, never overridden. Prefers an actual token count from the LLM provider's response metadata (response['metadata']['tokens_used']); falls back to a ~4-chars/token estimate over the outbound messages when a provider doesn't report usage. run() adds the returned value to state['cumulative_tokens_used']; the agent_run_complete log entry's tokens_used field holds this agent's own tokens (v1.24.0; before, the running total of the request). BaseObservability.__extract_metrics() (Section 2.10) reads it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | PROTECTED  | _evaluate_output(response, state, config, **common, **kwargs) -> float                                                                                | min_confidence, groundedness_threshold | Evaluate output quality, return [0.0–1.0].                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | PROTECTED  | _fallback(state, config, **common, **kwargs) -> dict                                                                                                  | fallback_model, cache_key              | Fallback strategy when confidence is below threshold.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| PRIVATE    | (inline in run(), not a separate method) — latency SLO check                                                                                                | max_latency                            | Base-owned, not overridden — there is no separate hook because there is nothing for a subclass to customize: run() measures its own wall-clock time from entry to the point state['response'] is set, compares it to max_latency (kwargs > config > MAX_LATENCY env > 2.0s default), and raises NFRViolationError on breach. The measurement always happens and is always logged, whether or not it breaches — see the run() row above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| PRIVATE    | (inline in run(), not a separate method) — latency SLO check                                                                                                | max_latency                            | Base-owned, not overridden — there is no separate hook because there is nothing for a subclass to customize: run() measures its own wall-clock time from entry to the point state['response'] is set, compares it to max_latency (kwargs > config > MAX_LATENCY env > 2.0s default), and on a breach writes state['slo_breached'] = {latency, max_latency}. It does not raise: the run has finished and may have committed an effect. The request deadline is what stops work. The measurement always happens and is always logged, whether or not it breaches — see the run() row above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | PROTECTED  | _handle_error(error, state, config, correlation_id, message_log, failed_keys, **kwargs) -> None                                                         | alert_channel, retry_policy            | Error handling. Appends the failing key to failed_keys instead of raising past the request boundary.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 > **NFRViolationError — a Measured Breach, Not a Control-Flow Signal**
 >
-> class NFRViolationError(Exception): raised whenever a measured non-functional requirement is breached — a latency SLO in BaseAgent.run(), BaseRAGPipeline.retrieve(), or BaseToolService.execute() (Section 2.6), or the token budget in BaseGovernanceFramework.__enforce_token_budget() (Section 2.11). Unlike DehydrationInterrupt above, it is not caught separately — it falls through the normal except Exception path in whichever method raised it, so a breach is a regular failure: added to failed_keys, handed to _handle_error(), and routed to the DLQ like any other exception.
+> class NFRViolationError(Exception): raised whenever a measured non-functional requirement is breached — the limit of an upstream model call (Section 2.18), a slow CQRS query, or the token budget in BaseGovernanceFramework.__enforce_token_budget() (Section 2.11). Unlike DehydrationInterrupt above, it is not caught separately — it falls through the normal except Exception path in whichever method raised it, so a breach is a regular failure: added to failed_keys, handed to _handle_error(), and routed to the DLQ like any other exception.
 
 ### Configuration — BaseAgent (central registry)
 
@@ -194,14 +194,14 @@ Method Contract Table
 
 | **Access** | **Signature**                                                                     | **Config / kwargs keys**            | **Purpose**                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 |------------|-----------------------------------------------------------------------------------|-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| PUBLIC | retrieve(query, config=None, tenant_id=None, filter=None, **kwargs) -> list | top_k, rag_candidates, embedding_model, max_latency | Template method. Embeds the query with the embedding_model port (without one there is no vector: the index must declare keyword_search, else a ValueError, v1.23.0), runs a hybrid search by handing the index both the raw query text and the query vector, tenant-scoped, evaluates groundedness, returns ranked context. Measures wall-clock latency across the embed → search → rerank sequence, logs a rag_retrieve_complete entry to message_log (when the caller passes one), and raises NFRViolationError if latency exceeds max_latency (kwargs > config > MAX_LATENCY env > 2.0s default) — same pattern as BaseAgent.run() (Section 2.3) and BaseToolService.execute() (Section 2.6). |
+| PUBLIC | retrieve(query, config=None, tenant_id=None, filter=None, **kwargs) -> list | top_k, rag_candidates, embedding_model | Template method. Embeds the query with the embedding_model port (without one there is no vector: the index must declare keyword_search, else a ValueError, v1.23.0), runs a hybrid search by handing the index both the raw query text and the query vector, tenant-scoped, evaluates groundedness, returns ranked context. It has no latency limit and writes no log entry of its own: set the timeout in the client of the index, the embedding model and the reranker. An agent that retrieves in `_prepare` counts the time in its own latency, and after the request deadline it acts no more. |
 | PROTECTED | _search_index(query_text, query_vector, config, tenant_id=None, **kwargs) -> list[dict] | index_name, tenant_index_prefix, top_k, hybrid_alpha | Hybrid keyword (BM25) + vector search; receives BOTH the raw query text and the embedding and owns the fusion (reciprocal-rank or weighted via hybrid_alpha). Namespaces the search to f'{tenant_index_prefix}_{tenant_id}' or an equivalent metadata filter — prevents one tenant's retrieve() from ever surfacing another tenant's documents. The former vector-only signature _search_index(query_vector, ...) no longer exists. |
 | PROTECTED  | _rerank(results, config, **kwargs) -> list                                    | rerank_top_n                        | Re-rank candidate documents before returning.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | PROTECTED  | _evaluate_answer(answer, config, **kwargs) -> float                           | groundedness_threshold              | Evaluate answer quality (RAGAS faithfulness gate).                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### Configuration — BaseRAGPipeline (central registry)
 
-Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'RAG'), resolved kwargs > config > environment variable > default: faithfulness_threshold, rag_top_k, rag_candidates, embedding_model, hybrid_alpha, similarity_metric, index_name, tenant_index_prefix, rerank_top_n, max_latency.
+Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'RAG'), resolved kwargs > config > environment variable > default: faithfulness_threshold, rag_top_k, rag_candidates, embedding_model, hybrid_alpha, similarity_metric, index_name, tenant_index_prefix, rerank_top_n.
 
 ## 2.6 BaseToolService
 
@@ -211,7 +211,7 @@ Method Contract Table
 
 | **Access** | **Signature**                                                            | **Config / kwargs keys**                   | **Purpose**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 |------------|--------------------------------------------------------------------------|--------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| PUBLIC     | async execute(payload, config=None, tenant_id=None, **kwargs) -> dict | timeout, retries, auth_token, max_latency  | Template method. Validates → resolves endpoint → builds payload → checks the commit gate → HTTP POST under the resilience policy (retry budget, circuit breaker, bulkhead — Section 2.19.4). Returns result dict. Measures wall-clock latency across the full call (validation through __http_post's return), logs a tool_execute_complete entry to message_log (when the caller passes one), and raises NFRViolationError if latency exceeds max_latency (kwargs > config > MAX_LATENCY env > 5.0s default here, a looser bound than BaseAgent/BaseRAGPipeline's 2.0s since this measures a network round trip). |
+| PUBLIC     | async execute(payload, config=None, tenant_id=None, **kwargs) -> dict | timeout, retries, auth_token  | Template method. Validates → resolves endpoint → builds payload → checks the commit gate → HTTP POST under the resilience policy (retry budget, circuit breaker, bulkhead — Section 2.19.4). Returns result dict. It has no latency limit of its own and writes no log entry: timeout bounds each attempt, the request deadline bounds the whole call, and max_latency is not checked here (E2A-092). |
 | PROTECTED  | get_endpoint(config, tenant_id=None, **kwargs) -> str                 | base_url, service_name, tenant_routing_map | Return the endpoint URL for this tool. Optionally resolves a tenant-specific base URL via config['tenant_routing_map'][tenant_id], falling back to the shared base_url.                                                                                                                                                                                                                                                                                                                                                     |
 | PROTECTED  | _build_payload(payload, config, **kwargs) -> dict                    | schema, enrichments                        | Transform input dict to the tool's request schema.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | PROTECTED  | _validate_input(payload, config, **kwargs) -> bool                   | schema, required_fields                    | Domain-specific validation. Return False to raise ValueError in execute().                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -238,7 +238,7 @@ MCP's Streamable HTTP transport is JSON-RPC framed over HTTP POST. An MCP-backed
 
 ### Configuration — BaseToolService (central registry)
 
-Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'Tools / MCP and Common'), resolved kwargs > config > environment variable > default: timeout, retries, tool_base_url, mcp_server_url, auth_token, tenant_routing_map, commit_gate_enabled, max_latency (default 5.0 for BaseToolService).
+Keys read by this class — names, environment variables and defaults are defined once in the central registry (Section 5, group 'Tools / MCP and Common'), resolved kwargs > config > environment variable > default: timeout, retries, tool_base_url, mcp_server_url, auth_token, tenant_routing_map, commit_gate_enabled.
 
 ## 2.7 BaseMCPServer
 
@@ -608,16 +608,16 @@ Graceful shutdown. drain(timeout) stops new admission (new requests are rejected
 | **Access** | **Signature** | **Config / kwargs** | **Behaviour** |
 |---|---|---|---|
 | PUBLIC | process_inference(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, **kwargs) -> Dict | model_id, temperature, max_output_tokens, llm_max_latency, permit_timeout, quota_timeout; kwargs: tools, stop_sequences, response_schema, reasoning_budget, bypass_cache, deadline | Unary template method. Fixed lifecycle: reject if draining or past deadline → sanitise prompts → semantic cache → context budget → KV prefix cache → tool-schema compile → tenant + pod permit (bounded wait) → quota admission (bounded wait) → upstream call under min(llm_max_latency, remaining deadline) → output framing → egress DLP → usage accounting → quota settlement. tenant_id is required (ValueError if absent — never defaulted). Never raises a request failure past this boundary: errors return {'status': 'FAILED', 'error', 'error_type', 'physical_success': False}, append idempotency_key or correlation_id to failed_keys, and call _handle_error(). DehydrationInterrupt is re-raised unchanged. Always returns the physical_success contract (Section 2.15). |
-| PUBLIC | process_inference_stream(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, include_result=False, **kwargs) -> AsyncGenerator[str, and one dict with include_result] | dlp_enabled, dlp_holdback_chars, llm_max_retries, llm_retry_on | Server-streaming sibling. Same admission, retry rules (until the first piece is shown, v1.25.0) and failure bookkeeping, then yields DLP-screened text chunks. The text has no place for a failure, so a failure is recorded (failed_keys + _handle_error) and re-raised to the consumer. |
+| PUBLIC | process_inference_stream(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, include_result=False, **kwargs) -> AsyncGenerator[str, and one dict with include_result] | dlp_enabled, dlp_holdback_chars, llm_max_retries, llm_retry_on | Server-streaming sibling. Same admission, retry rules (until the first piece is shown, v1.25.0) and failure bookkeeping, then yields DLP-screened text chunks. The text has no place for a failure, so a failure is recorded (failed_keys + _handle_error, and since v1.28.0 record_inference, as for a failed unary call) and re-raised to the consumer. |
 | PROTECTED | _manage_context_budget(messages, budget, reasoning_budget, config, **kwargs) -> list | context_budget | Working-set management. System and priority-0 messages are pinned; the last turn and priority-1 messages are active; remaining history is kept newest-first as one contiguous recent window, conversation order preserved. Pinned + active alone exceeding the budget raises NFRViolationError — never silent truncation. Since v1.26.0 a tool call and its results are kept or dropped together. |
 | PROTECTED | _apply_kv_caching(messages, tenant_id, config, **kwargs) -> Optional[str] | enable_context_caching, min_cache_threshold | Static prefixes at or above the threshold get a deterministic, tenant-scoped cache-handle name. The handle is a request to the vendor transport, which creates or reuses the real provider-side cache. |
 | PROTECTED | _compile_tool_schemas(tools, config, **kwargs) -> list | — | Normalises caller tool specs to the canonical vendor-neutral declaration {name, description, parameters}. Mapping to a provider wire format is the subclass's job. |
-| PROTECTED (async hooks) | _check_semantic_cache(messages, config, tenant_id=None) / _store_semantic_cache(messages, payload, config, tenant_id=None) | enable_semantic_cache | Tenant-scoped similarity lookup and write-through against a BaseCacheStore. Default: no cache. Skipped when tools are supplied or bypass_cache is set; a hit returns cached_semantic_hit=True with tokens_used=0. |
+| PROTECTED (async hooks) | _check_semantic_cache(messages, config, tenant_id=None) / _store_semantic_cache(messages, payload, config, tenant_id=None) | enable_semantic_cache | Tenant-scoped similarity lookup and write-through against a BaseCacheStore. Default: no cache. Skipped when tools are supplied or bypass_cache is set; a hit returns cached_semantic_hit=True with tokens_used=0, also in `metadata`, and without the usage of the stored call, so it costs the agent's budget nothing (v1.28.0). |
 | PROTECTED (async hook) | _acquire_shared_quota(tokens, tenant_id, config, **kwargs) -> bool / _release_shared_quota(tokens, tenant_id, config, **kwargs) -> None | — | Optional fleet-wide quota check and its matching release, called on the refund path. Defaults admit and do nothing. |
 | PROTECTED | _emit_metric(kind, name, value, dimensions=None) -> None | — | Hook (default no-op): forward a metric from the E2A_METRICS catalogue — e2a.llm.inflight, e2a.llm.permit_wait_seconds, e2a.llm.quota_wait_seconds, e2a.admission.rejected_total, e2a.cancellation.cleanup_total — to the telemetry backend. |
 | PUBLIC (lifecycle) | async drain(timeout=None, config=None) -> bool / ready (property) / inflight (property) | drain_timeout_seconds | Graceful shutdown support, not a third inference entry point: stop admitting, wait for in-flight work, report readiness. Returns True when everything finished within the bound. |
 | PROTECTED | _format_and_validate_output(raw, response_schema, model_id, cached_hit, correlation_id, tenant_id, config) -> dict | response_schema | Frames the provider result: text, or tool_calls with action TOOL_CALL_DETECTED, or structured_output parsed against response_schema (a parse failure sets physical_success False). |
-| PROTECTED | _redact_sensitive(text) -> (str, int) | dlp_enabled, dlp_mask_email | Egress DLP: SSN, Luhn-validated card numbers and bearer tokens replaced by a marker. Email addresses are not masked unless dlp_mask_email is true (v1.23.0). Best-effort pattern gate; strict egress belongs to BaseGovernanceFramework. |
+| PROTECTED | _redact_sensitive(text) -> (str, int) | dlp_enabled, dlp_mask_email | Egress DLP: SSN, Luhn-validated card numbers and bearer tokens replaced by a marker. Email addresses are not masked unless dlp_mask_email is true (v1.23.0). The texts in structured_output, nested ones too, are masked in the same way (v1.28.0); field names and numbers stay. Best-effort pattern gate; strict egress belongs to BaseGovernanceFramework. |
 | PROTECTED | _estimate_tokens(message) -> int / _resolve_param(key, config, kwargs) / _handle_error(error, messages, config, **kwargs) | all keys in the table below | Token estimate (~4 chars per token, tool-call arguments included since v1.26.0), kwargs > config > env > default resolution, and error logging. Each may be specialised. |
 | PRIVATE | __sanitize_prompts(messages) / __admit_quota(...) / __settle_quota(quota, dispatched, used) / __concurrency_permit(...) / __tenant_entry(...) / __bounded_acquire(...) / __stream_with_dlp(...) / __track_usage(prepared, raw) / __extras(kwargs, *explicit) | — | Framework-owned, never overridden. Injection screening, dual token-bucket admission and refund, tenant + pod permits, holdback-window stream redaction, usage accounting (provider-reported tokens preferred, ~4 chars per token fallback), and a guard that no keyword is ever supplied twice to a hook. |
 | ABSTRACT | _dispatch_upstream_call(messages, model_id, temperature, max_tokens, tools, stop_sequences, cache_handle, config, **kwargs) -> dict | model_id, speculative_model | The vendor transport — one concrete subclass per provider. Executes one model call, creates or reuses the provider-side cache for cache_handle, maps canonical tool declarations to the wire format, and owns any model-fallback cascade. Returns {'text', 'metadata': {'tokens_used'}} and/or {'tool_calls': [...]}. |
@@ -901,9 +901,24 @@ A hook declares only the parameters it uses (`state`, `ctx`, `io_read`, `io_modi
 | `kwargs['failed_keys'].append(key)` | `failed_keys.add(key)` |
 | `_evaluate_output`, `_fallback`, `_apply_policy`, `_handle_error` always abstract | `_evaluate_output` / `_fallback` only with a model step, and then both: a missing one is refused before the model is called (v1.24.0); the others have defaults |
 | Tool class without a kind | `material = True` on a tool with an effect (reached only through `io_modify`). It is sent once; add `honours_idempotency_key = True` only when the receiving system recognises a repeated key, and it is retried (v1.23.0) |
+| A gateway tool that needs the user's own token (`gateway_token`) | `with gateway_user(token, tenant_id='acme'): workflow.execute(...)`; the tool declares `sends_user_token = True` (v1.28.0). See below |
 | `get_endpoint(self, config, tenant_id, **kw)` override | `_get_endpoint(...)` (the old name is deprecated, rule D1) |
 | Workflow hooks `(self, state, config=None, **kwargs)` | `_generate_idempotency_key(self, state, ctx)`, `_handle_error(self, error, state, ctx)`, `_requires_idempotency_claim(self, state, ctx)`, `_request_fingerprint(self, state, ctx)`; `_build_workflow(self, ctx)` |
 | Tools looked up through `_get_tool_service` | The accessors use `config['tools']` ({name: tool service}) and `config['resources']` |
+
+**The user's own token (v1.28.0).** A gateway tool with `require_user` refuses a call without the token of the person who asks. The caller gives it for one block:
+
+```python
+from e2a import gateway_user
+
+with gateway_user(user_token, tenant_id=identity.tenant_id):       # both from the verified request
+    workflow.execute(state, config)
+```
+
+- Only tools that declare `sends_user_token = True` get it, and only in requests of that tenant. Without a block the tool refuses, as before.
+- The token ends with the block. It is in no state, setting, log, span, checkpoint, claim or trajectory. If a tool's answer or error repeats it, `[USER_TOKEN]` stands there instead.
+- A paused workflow does not keep it. Give `resume()` its own block, with the token of the person on whose behalf the workflow continues.
+- A thread that you start inside the block has no token. Open the block in the thread that runs the workflow.
 
 ```python
 import json
@@ -1114,9 +1129,8 @@ class DehydrationInterrupt(Exception):
  
 class NFRViolationError(Exception):
     """Raised whenever a measured non-functional requirement is breached —
-    a latency SLO in BaseAgent.run() / BaseRAGPipeline.retrieve() /
-    BaseToolService.execute(), a capacity rejection or token-budget
-    exhaustion in BaseGovernanceFramework. Unlike DehydrationInterrupt, not
+    the limit of an upstream model call, a slow CQRS query, a capacity rejection or token-budget
+    exhaustion in BaseGovernanceFramework. A slow BaseAgent.run() is recorded, not raised. Unlike DehydrationInterrupt, not
     caught separately — falls through the normal except Exception path, so
     a breach is a regular failure: added to failed_keys, handed to
     _handle_error(), routed to the DLQ like any other exception."""
@@ -1398,26 +1412,26 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('dlq_queue_url', 'DLQ_QUEUE_URL', None, str, 'Common', '_send_to_dlq()'),
     _k('commit_gate_enabled', 'COMMIT_GATE_ENABLED', True, _to_bool, 'Common', '_commit_gate()'),
     _k('expected_version', None, None, str, 'Common', '_commit_gate() — optional OCC version, caller-supplied per call'),
-    _k('idempotency_store_url', 'IDEMPOTENCY_STORE_URL', None, str, 'Common', 'BaseWorkflow.__resolve_idempotency()'),
-    _k('idempotency_ttl_seconds', 'IDEMPOTENCY_TTL_SECONDS', 86400, int, 'Common', '__lookup_idempotency_store()'),
-    _k('tenant_routing_map', 'TENANT_ROUTING_MAP', {}, _to_json_map, 'Common', 'get_endpoint() — per-tenant overrides'),
+    _k('idempotency_store_url', 'IDEMPOTENCY_STORE_URL', None, str, 'Common', 'not read by core (E2A-092): for your own store adapter'),
+    _k('idempotency_ttl_seconds', 'IDEMPOTENCY_TTL_SECONDS', 86400, int, 'Common', 'BaseWorkflow / BaseOrchestrator — claim(ttl_seconds=...): how long a key is kept'),
+    _k('tenant_routing_map', 'TENANT_ROUTING_MAP', {}, _to_json_map, 'Common', 'RestToolService._get_endpoint() — per-tenant overrides'),
     _k('observability_engine', None, None, str, 'Engines (object references)', 'BaseWorkflow.execute() — BaseObservability instance'),
     _k('governance_engine', None, None, str, 'Engines (object references)', 'BaseAgent.run() — BaseGovernanceFramework instance'),
     _k('llm_service', None, None, str, 'Engines (object references)', 'BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required)'),
     _k('max_token_budget', None, float('inf'), float, 'Engines (object references)', 'BaseGovernanceFramework.__enforce_token_budget() — io_config key'),
     # -- Validation --
-    _k('schema_registry', 'VALIDATION_SCHEMA_REGISTRY_PATH', {}, _to_json_map, 'Validation', 'BaseValidationService validators'),
+    _k('schema_registry', 'VALIDATION_SCHEMA_REGISTRY_PATH', {}, _to_json_map, 'Validation', 'not read by core (E2A-092): for your own validators; core takes validator_registry'),
     _k('strict_mode', 'VALIDATION_STRICT_MODE', True, _to_bool, 'Validation', 'BaseValidationService.validate()'),
     # -- Agents --
     _k('min_confidence', 'MIN_CONFIDENCE', 0.85, float, 'Agents', 'BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold'),
-    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', 'BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach',
+    _k('max_latency', 'MAX_LATENCY', 2.0, float, 'Agents', "BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call",
        scoped={'BaseToolService': 5.0, 'CQRS': 1.0}),
-    _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'BaseAgent.run() — token budget per call/workflow'),
+    _k('max_tokens', 'MAX_TOKENS', 5000, int, 'Agents', 'not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens'),
     _k('memory_window_turns', 'MEMORY_WINDOW_TURNS', 10, int, 'Agents', 'SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0)'),
     _k('approval_ttl_seconds', 'APPROVAL_TTL_SECONDS', None, float, 'Governance', 'BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0)'),
-    _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', 'BaseAgent.run() — agent_name must be listed'),
-    _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'BaseRAGPipeline — embedding / reranker model allow-list'),
-    _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', 'BaseToolService — tool_name must be listed'),
+    _k('approved_agents', 'APPROVED_AGENTS', [], _to_json_list, 'Governance', "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy"),
+    _k('approved_models', 'APPROVED_MODELS', [], _to_json_list, 'Governance', 'not read by core (E2A-092): for your own hook'),
+    _k('approved_tools', 'APPROVED_TOOLS', [], _to_json_list, 'Governance', "not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools"),
     _k('prompt_template', 'PROMPT_TEMPLATE', None, str, 'Agents', 'BaseAgent._build_messages() — default prompt template when no registry is used'),
     _k('cache_refresh_token', None, 'v1', str, 'Agents', 'BaseAgent._build_messages() — mutate to force a context-cache miss'),
     _k('model_capability_registry', 'MODEL_CAPABILITY_REGISTRY_PATH', {}, _to_json_map, 'Multimodal', 'LLMOnlyAgent._select_model()'),
@@ -1447,7 +1461,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     # -- RAG --
     _k('faithfulness_threshold', 'FAITHFULNESS_THRESHOLD', 0.85, float, 'RAG', 'BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate'),
     _k('rag_top_k', 'RAG_TOP_K', 5, int, 'RAG', 'BaseRAGPipeline.retrieve() — result count'),
-    _k('embedding_model', 'EMBEDDING_MODEL', 'amazon.titan-embed-text-v1', str, 'RAG', 'BaseRAGPipeline.__embed()'),
+    _k('embedding_model', 'EMBEDDING_MODEL', 'amazon.titan-embed-text-v1', str, 'RAG', 'not read by core (E2A-092): the pipeline uses its embedding_model object'),
     _k('hybrid_alpha', 'HYBRID_ALPHA', 0.5, float, 'RAG', 'BaseRAGPipeline._search_index() — vector vs keyword weight'),
     _k('similarity_metric', 'SIMILARITY_METRIC', 'COSINE', str, 'RAG', 'BaseRAGPipeline._search_index() io_config'),
     _k('index_name', 'INDEX_NAME', None, str, 'RAG', 'BaseRAGPipeline._search_index() — index / collection'),
@@ -1456,20 +1470,20 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     # -- Tools and MCP --
     _k('timeout', 'TOOL_TIMEOUT', 5.0, float, 'Tools / MCP', 'BaseToolService.__http_post()'),
     _k('retries', 'TOOL_RETRIES', 3, int, 'Tools / MCP', 'BaseToolService.execute()'),
-    _k('tool_base_url', 'TOOL_BASE_URL', 'http://localhost', str, 'Tools / MCP', 'RestToolService.get_endpoint()'),
+    _k('tool_base_url', 'TOOL_BASE_URL', 'http://localhost', str, 'Tools / MCP', 'RestToolService._get_endpoint()'),
     _k('auth_token', 'TOOL_AUTH_TOKEN', None, str, 'Tools / MCP', 'BaseToolService.__http_post()', secret=True),
-    _k('mcp_server_url', 'MCP_SERVER_URL', None, str, 'Tools / MCP', 'MCPToolService.get_endpoint()'),
+    _k('mcp_server_url', 'MCP_SERVER_URL', None, str, 'Tools / MCP', 'MCPToolService._get_endpoint()'),
     _k('mcp_protocol_version', 'MCP_PROTOCOL_VERSION', '2025-06-18', str, 'Tools / MCP', 'BaseMCPServer.serve()'),
     _k('mcp_server_name', 'MCP_SERVER_NAME', 'e2a-mcp-server', str, 'Tools / MCP', 'BaseMCPServer — logging identity'),
-    _k('tool_filter', 'MCP_TOOL_FILTER', None, str, 'Tools / MCP', 'BaseMCPServer — exposed-tool allow-list'),
+    _k('tool_filter', 'MCP_TOOL_FILTER', None, str, 'Tools / MCP', 'not read by core (E2A-092): override BaseMCPServer._list_tools(); a call is not checked against it'),
     _k('mcp_server_registry', 'MCP_SERVER_REGISTRY_PATH', {}, _to_json_map, 'Tools / MCP', '_resolve_tool_call() — checked first'),
     _k('tool_registry', 'TOOL_REGISTRY_PATH', {}, _to_json_map, 'Tools / MCP', '_get_tool_service() — fallback path'),
     _k('default_transport', 'DEFAULT_TOOL_TRANSPORT', 'http', str, 'Tools / MCP', '_get_tool_service() — final fallback'),
     _k('max_retries', 'WEBHOOK_MAX_RETRIES', 3, int, 'Tools / MCP', 'BaseWebhookDispatcher.dispatch()'),
     _k('signing_secret', 'WEBHOOK_SIGNING_SECRET', None, str, 'Tools / MCP', 'BaseWebhookDispatcher._sign_payload()', secret=True),
     # -- Workflow, prompts, pipeline --
-    _k('shadow_mode_enabled', 'SHADOW_MODE_ENABLED', False, _to_bool, 'Workflow / Pipeline', 'BaseWorkflow.execute() — Blue-Green / shadow trials'),
-    _k('shadow_target_pipeline', 'SHADOW_TARGET_PIPELINE', None, str, 'Workflow / Pipeline', 'BaseWorkflow.execute() — shadow target'),
+    _k('shadow_mode_enabled', 'SHADOW_MODE_ENABLED', False, _to_bool, 'Workflow / Pipeline', 'not read by core (E2A-092): for your own shadow trials'),
+    _k('shadow_target_pipeline', 'SHADOW_TARGET_PIPELINE', None, str, 'Workflow / Pipeline', 'not read by core (E2A-092): for your own shadow trials'),
     _k('prompt_store_url', 'PROMPT_STORE_URL', None, str, 'Workflow / Pipeline', 'BasePromptRegistry.get_prompt()'),
     _k('default_version', 'PROMPT_DEFAULT_VERSION', 'latest', str, 'Workflow / Pipeline', 'BasePromptRegistry.get_prompt()'),
     _k('deployment_strategy', 'DEPLOYMENT_STRATEGY', 'BLUE_GREEN', str, 'Workflow / Pipeline', 'BasePipeline._execute_deployment_rollout()'),
@@ -2880,7 +2894,10 @@ class BaseAgent(ABC, _PropagationMixin):
         state['tenant_id'] = tenant_id
         state['correlation_id'] = correlation_id
         if latency > max_latency:
-            raise NFRViolationError(f'Agent run latency SLO breached: {latency:.2f}s > {max_latency}s')
+            # v1.1.2: recorded, not raised. The run has finished and may have committed an effect
+            state['slo_breached'] = {'latency': round(latency, 3), 'max_latency': max_latency}
+            self._log(message_log, correlation_id, 'WARN', 'agent_latency_slo_breached',
+                      latency=round(latency, 3), max_latency=max_latency)
         return state
  
     @abstractmethod
@@ -4741,7 +4758,7 @@ The reference uses E2A `Steps` with a single `Route`. The caller supplies the cl
 
 Transcription and extraction — like tool calls (Section 2.6) — run through the Logical-vs-Physical rule: an empty or low-confidence result from modality_preprocessor is not treated as ground truth, and should route straight to _fallback() rather than reach the model as if it were complete. On the Landing Zone side (Landing Zone Section 3.1.4), the LLM-only path skips the Integration Tier and Knowledge Tier hops entirely, and its preprocessing step runs as Tier 2 compute alongside BaseAgent (Landing Zone Section 8.3) — never as a public-facing service, for the same reason the Semantic Router and Semantic Firewall do (Section 2.15.2). The fallback path needs no infrastructure of its own — FallbackAgent runs in-process, in whichever tier the workflow was already executing in.
 
-New config keys, added to the Central Configuration Registry (Section 5) below: model_capability_registry, stt_provider, document_extractor, max_audio_duration_seconds, and max_document_pages — the last two enforced before a transcription or extraction job starts, the same NFR-violation pattern max_latency already uses.
+New config keys, added to the Central Configuration Registry (Section 5) below: model_capability_registry, stt_provider, document_extractor, max_audio_duration_seconds, and max_document_pages — the last two enforced before a transcription or extraction job starts; a breach raises NFRViolationError.
 
 ## 4.9 Binding the LLM Inference Service to a Model Provider
 
@@ -4803,69 +4820,47 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | dlq_queue_url | DLQ_QUEUE_URL | (unset) | _send_to_dlq() |
 | commit_gate_enabled | COMMIT_GATE_ENABLED | True | _commit_gate() |
 | expected_version | — (not env-resolvable) | (unset) | _commit_gate() — optional OCC version, caller-supplied per call |
-| idempotency_store_url | IDEMPOTENCY_STORE_URL | (unset) | BaseWorkflow.__resolve_idempotency() |
-| idempotency_ttl_seconds | IDEMPOTENCY_TTL_SECONDS | 86400 | __lookup_idempotency_store() |
-| tenant_routing_map | TENANT_ROUTING_MAP | {} | get_endpoint() — per-tenant overrides |
+| idempotency_store_url | IDEMPOTENCY_STORE_URL | (unset) | not read by core (E2A-092): for your own store adapter |
+| idempotency_ttl_seconds | IDEMPOTENCY_TTL_SECONDS | 86400 | BaseWorkflow / BaseOrchestrator — claim(ttl_seconds=...): how long a key is kept |
+| tenant_routing_map | TENANT_ROUTING_MAP | {} | RestToolService._get_endpoint() — per-tenant overrides |
 
-### Engines (object references)
-
-| Config key | Environment variable | Default | Used by |
-|---|---|---|---|
-| observability_engine | — (not env-resolvable) | (unset) | BaseWorkflow.execute() — BaseObservability instance |
-| governance_engine | — (not env-resolvable) | (unset) | BaseAgent.run() — BaseGovernanceFramework instance |
-| llm_service | — (not env-resolvable) | (unset) | BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required) |
-| max_token_budget | — (not env-resolvable) | inf | BaseGovernanceFramework.__enforce_token_budget() — io_config key |
-| idempotency_store | — (not env-resolvable) | (unset) | BaseWorkflow.execute() / BaseOrchestrator.execute() / AIDLCPipelineOrchestrator — the bound BaseIdempotencyStore (atomic claim) |
-| cache_store | — (not env-resolvable) | (unset) | BaseQueryService.fetch() — the bound BaseCacheStore (single-flight get_or_load) |
-| transactional_store | — (not env-resolvable) | (unset) | BaseCommandService._commit_versioned() — the bound BaseTransactionalStore (conditional commit) |
-| pipeline_state_store | — (not env-resolvable) | (unset) | AIDLCPipelineOrchestrator — the bound BaseTransactionalStore (durable phase state) |
-
-### Validation
+### Bindings
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
-| schema_registry | VALIDATION_SCHEMA_REGISTRY_PATH | {} | BaseValidationService validators |
-| strict_mode | VALIDATION_STRICT_MODE | True | BaseValidationService.validate() |
-
-### Agents
-
-| Config key | Environment variable | Default | Used by |
-|---|---|---|---|
-| min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
-| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(), BaseRAGPipeline.retrieve(), BaseToolService.execute() — latency SLO, NFRViolationError on breach |
-| max_tokens | MAX_TOKENS | 5000 | BaseAgent.run() — token budget per call/workflow |
-| memory_window_turns | MEMORY_WINDOW_TURNS | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
-| prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
-| cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
-
-### Governance
-
-| Config key | Environment variable | Default | Used by |
-|---|---|---|---|
-| approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
-| approved_agents | APPROVED_AGENTS | [] | BaseAgent.run() — agent_name must be listed |
-| approved_models | APPROVED_MODELS | [] | BaseRAGPipeline — embedding / reranker model allow-list |
-| approved_tools | APPROVED_TOOLS | [] | BaseToolService — tool_name must be listed |
-
-### Multimodal
-
-| Config key | Environment variable | Default | Used by |
-|---|---|---|---|
-| model_capability_registry | MODEL_CAPABILITY_REGISTRY_PATH | {} | LLMOnlyAgent._select_model() |
-| stt_provider | STT_PROVIDER | (unset) | ModalityPreprocessor.transcribe() |
-| document_extractor | DOCUMENT_EXTRACTOR_PROVIDER | (unset) | ModalityPreprocessor.extract() |
-| max_audio_duration_seconds | MAX_AUDIO_DURATION_SECONDS | 600 | checked before transcribe() — NFRViolationError on breach |
-| max_document_pages | MAX_DOCUMENT_PAGES | 50 | checked before extract() — NFRViolationError on breach |
+| provider_profile | E2A_PROVIDER_PROFILE | (unset) | e2a.bindings.bindings_from_profile() — the profile name or path |
+| profile_settings | — (not env-resolvable) | (unset) | resolve_config() — the profile layer, below env (filled by e2a.bindings) |
+| required_capabilities | E2A_REQUIRED_CAPABILITIES | [] | Bindings.verify() — capabilities the deployment relies on |
+| provider_options | E2A_PROVIDER_OPTIONS | {} | provider transports only — {provider: {vendor parameters}}, never read by base classes |
+| credential_provider | — (not env-resolvable) | (unset) | BaseToolService — a BaseCredentialProvider (object reference); default: auth_token |
+| scopes | E2A_SCOPES | {} | v1.6.1: {"tenant:<id>": {key: value}, "agent:<name>": {...}} — overlays applied per call (tenant, then agent) |
 
 ### LLM service
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
+| dlp_patterns | E2A_DLP_PATTERNS | [] | v1.6.0: extra egress DLP patterns [{name, regex, validator?}], compiled at construction |
+| injection_patterns | E2A_INJECTION_PATTERNS | [] | v1.6.0: extra prompt-injection patterns [{name, regex}], compiled at construction |
+| dlp_mask_email | E2A_DLP_MASK_EMAIL | False | v1.23.0: true also masks email addresses in model output; off by default, since it hides addresses a user may see |
+| dlp_patterns_replace | E2A_DLP_PATTERNS_REPLACE | False | v1.6.0: true replaces the built-in DLP patterns instead of adding to them |
+| model_routes | E2A_MODEL_ROUTES | [] | v1.6.1: [{on: [error kinds \| "refusal"], to: model_id, llm_service: seam, max_attempts}] — answer a failure or refusal with another model, once |
+| structured_output_strict | E2A_STRUCTURED_OUTPUT_STRICT | False | v1.6.1: true makes a structured result that fails its schema FAILED (StructuredOutputInvalid); false only marks it |
+| reasoning_effort | LLM_REASONING_EFFORT | (unset) | v1.6.1: minimal \| low \| medium \| high \| max; providers map it to their own control |
+| model_price_table | E2A_MODEL_PRICE_TABLE | {} | v1.6.1: {model_id: {input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok}} USD — sets cost_usd on results; v1.25.0: a missing cache price is the input price |
+| quota_authority | E2A_QUOTA_AUTHORITY | 'e2a' | v1.6.1: e2a (the pod token bucket admits) \| gateway (a gateway enforces quota; E2A skips its bucket, keeps concurrency) |
+| admission_throttle_decay | E2A_ADMISSION_THROTTLE_DECAY | 0.5 | v1.6.1: a provider throttle multiplies the pod admission share by this |
+| admission_throttle_floor | E2A_ADMISSION_THROTTLE_FLOOR | 0.1 | v1.6.1: the lowest admission share after throttles |
+| admission_recovery_seconds | E2A_ADMISSION_RECOVERY_SECONDS | 60.0 | v1.6.1: seconds for the share to recover linearly to 1 after a throttle |
+| delegated_max_turns | DELEGATED_MAX_TURNS | 8 | v1.6.1: DelegatedRuntime — most tool round-trips in one managed session |
 | model_id | LLM_MODEL_ID | 'default' | _dispatch_upstream_call() — provider routing; LLMOnlyAgent._select_model() default |
 | temperature | LLM_TEMPERATURE | 0.0 | _dispatch_upstream_call() |
 | context_budget | LLM_CONTEXT_BUDGET | 8192 | _manage_context_budget() — input token budget |
 | max_output_tokens | LLM_MAX_OUTPUT_TOKENS | 2048 | quota estimate and upstream limit |
 | llm_max_latency | LLM_MAX_LATENCY | 3.0 | upstream call deadline — NFRViolationError on breach |
+| llm_max_retries | LLM_MAX_RETRIES | 2 | v1.5.1: retries of a model call whose failure is in llm_retry_on |
+| llm_retry_on | LLM_RETRY_ON | ['transient', 'throttled', 'overloaded'] | v1.5.1: error kinds (ErrorClass) that are retried |
+| circuit_counts | LLM_CIRCUIT_COUNTS | ['transient', 'overloaded', 'unknown'] | v1.5.1: error kinds that count toward the circuit breaker (throttling does not) |
+| llm_retry_after_cap | LLM_RETRY_AFTER_CAP | 30.0 | v1.5.1: a Retry-After longer than this (seconds) is not waited for: the call fails |
 | pod_concurrency | LLM_POD_CONCURRENCY | 32 | pod semaphore — in-flight upstream calls |
 | tenant_concurrency | LLM_TENANT_CONCURRENCY | 0 | per-tenant cap within the pod (0 = off) |
 | llm_replica_count | LLM_REPLICA_COUNT | 1 | divides max_rpm / max_tpm into a per-pod share |
@@ -4882,13 +4877,120 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | permit_timeout | LLM_PERMIT_TIMEOUT | 5.0 | bounded wait for the tenant + pod permit — AdmissionTimeout on expiry (also capped by the remaining deadline) |
 | tenant_idle_evict_seconds | LLM_TENANT_IDLE_EVICT_SECONDS | 300.0 | idle per-tenant permit entries are evicted after this long |
 
+### Governance
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened) |
+| guardrail_trusted_fields | GUARDRAIL_TRUSTED_FIELDS | [] | v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
+| guardrail_fail_open | GUARDRAIL_FAIL_OPEN | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| max_requests_per_window | — (not env-resolvable) | (unset) | CQRS BaseGovernanceFramework — a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window |
+| approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
+| approved_agents | APPROVED_AGENTS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
+| approved_models | APPROVED_MODELS | [] | not read by core (E2A-092): for your own hook |
+| approved_tools | APPROVED_TOOLS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools |
+
+### Adaptive
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| adaptive_model_calls | ADAPTIVE_MODEL_CALLS | 4 | Per-turn limit for model_calls |
+| adaptive_tool_calls | ADAPTIVE_TOOL_CALLS | 8 | Per-turn limit for tool_calls |
+| adaptive_tokens | ADAPTIVE_TOKENS | 8192 | Per-turn limit for tokens |
+| adaptive_cost_micros | ADAPTIVE_COST_MICROS | 100000 | Per-turn limit for cost_micros |
+| adaptive_seconds | ADAPTIVE_SECONDS | 30 | Per-turn limit for seconds |
+| adaptive_concurrency | ADAPTIVE_CONCURRENCY | 1 | Per-turn limit for concurrency |
+| adaptive_delegation_calls | ADAPTIVE_DELEGATION_CALLS | 8 | Per-turn limit for delegated specialist invocations |
+| adaptive_depth | ADAPTIVE_DEPTH | 6 | Per-turn limit for depth |
+
+### Pipeline
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| artifact_matrix | E2A_ARTIFACT_MATRIX | [] | v1.6.1: BasePipeline — the images to build (empty: the default matrix) |
+| secret_scan_paths | E2A_SECRET_SCAN_PATHS | ['src'] | v1.6.1: BasePipeline built-in secret scan roots ([] turns it off) |
+
+### Messaging
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| consumer_batch_size | E2A_CONSUMER_BATCH_SIZE | 10 | v1.7.0: IdempotentConsumer / BrokerOutboxSweeper — messages or records per batch |
+| consumer_wait_seconds | E2A_CONSUMER_WAIT_SECONDS | 0.0 | v1.7.0: IdempotentConsumer.consume() — long-poll wait for a batch |
+| consumer_max_deliveries | E2A_CONSUMER_MAX_DELIVERIES | 5 | v1.7.0: a message delivered more often is dead-lettered (0 = no limit; brokers without a count are not limited) |
+| outbox_max_attempts | E2A_OUTBOX_MAX_ATTEMPTS | 10 | v1.22.0: BrokerOutboxSweeper parks a record that failed this often, so later records go on (0 = never) |
+| outbox_park_after_seconds | E2A_OUTBOX_PARK_AFTER_SECONDS | 3600.0 | v1.22.0: a record whose broker call fails is parked only after this time, so a short outage parks nothing |
+| consumer_resume_expired | E2A_CONSUMER_RESUME_EXPIRED | False | v1.7.2: true when the handler confirms what is already done itself (resumable): a redelivery may take over a claim whose owner stopped, instead of dead-lettering it for reconcile() |
+| consumer_retry_delay_seconds | E2A_CONSUMER_RETRY_DELAY_SECONDS | 5.0 | v1.7.0: a retried or deferred message becomes visible again after this |
+
+### Identity
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| identity_claim_map | E2A_IDENTITY_CLAIM_MAP | {} | v1.7.0: {tenant_id, subject, roles, issuer: claim name or dotted path} — the identity provider's claim names |
+| identity_trusted_issuers | E2A_IDENTITY_TRUSTED_ISSUERS | [] | v1.7.0: issuers accepted by BaseIdentityResolver (empty: any issuer the gateway verified) |
+| identity_tenant_map | E2A_IDENTITY_TENANT_MAP | {} | v1.7.0: external tenant id (an Entra directory id) -> E2A tenant_id |
+| identity_tenants_from_roles | E2A_IDENTITY_TENANTS_FROM_ROLES | '' | v1.8.0 (SI-01): for service callers, a role prefix such as "tenant:". The tenant is the one the request names, and only if a role "<prefix><tenant>" grants it; the tenant claim is not used |
+| identity_subject_roles | E2A_IDENTITY_SUBJECT_ROLES | {} | v1.11.0 (GCP-01): {subject: [roles]} — roles granted by configuration to a verified subject, added to the roles in its claims (Google ID tokens carry none: "tenant:<id>" and action roles for a service account or a user) |
+
+### Engines (object references)
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| observability_engine | — (not env-resolvable) | (unset) | BaseWorkflow.execute() — BaseObservability instance |
+| online_evaluator | — (not env-resolvable) | (unset) | BaseWorkflow.execute() — e2a.evals.BaseOnlineEvaluator; a settled run is submitted for online evaluation (v1.9.0) |
+| governance_engine | — (not env-resolvable) | (unset) | BaseAgent.run() — BaseGovernanceFramework instance |
+| llm_service | — (not env-resolvable) | (unset) | BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required) |
+| max_token_budget | — (not env-resolvable) | inf | BaseGovernanceFramework.__enforce_token_budget() — io_config key |
+| idempotency_store | — (not env-resolvable) | (unset) | BaseWorkflow.execute() / BaseOrchestrator.execute() / AIDLCPipelineOrchestrator — the bound BaseIdempotencyStore (atomic claim) |
+| cache_store | — (not env-resolvable) | (unset) | BaseQueryService.fetch() — the bound BaseCacheStore (single-flight get_or_load) |
+| transactional_store | — (not env-resolvable) | (unset) | BaseCommandService._commit_versioned() — the bound BaseTransactionalStore (conditional commit) |
+| pipeline_state_store | — (not env-resolvable) | (unset) | AIDLCPipelineOrchestrator — the bound BaseTransactionalStore (durable phase state) |
+
+### Evaluation
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| online_eval_sample_rate | ONLINE_EVAL_SAMPLE_RATE | 0.1 | e2a.evals.submit_online() — share of settled runs submitted (deterministic by correlation id), 0 to 1 |
+| online_eval_max_per_minute | ONLINE_EVAL_MAX_PER_MINUTE | 600 | e2a.evals.submit_online() — budget: at most this many submissions per minute per evaluator (0 = no limit) |
+| release_gate_allow_missing_evals | E2A_RELEASE_GATE_ALLOW_MISSING_EVALS | False | v1.23.0: BasePipeline / ProjectReleaseGate — true: a project without evaluation or red-team cases may pass; false: its status is INCOMPLETE |
+| eval_trials | EVAL_TRIALS | 1 | ProjectReleaseGate — runs per evaluation case (variance, pass@k); 1 = one run, as before v1.9.0 |
+
+### Validation
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| schema_registry | VALIDATION_SCHEMA_REGISTRY_PATH | {} | not read by core (E2A-092): for your own validators; core takes validator_registry |
+| strict_mode | VALIDATION_STRICT_MODE | True | BaseValidationService.validate() |
+
+### Agents
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
+| max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call |
+| max_tokens | MAX_TOKENS | 5000 | not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens |
+| memory_window_turns | MEMORY_WINDOW_TURNS | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
+| prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
+| cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
+
+### Multimodal
+
+| Config key | Environment variable | Default | Used by |
+|---|---|---|---|
+| model_capability_registry | MODEL_CAPABILITY_REGISTRY_PATH | {} | LLMOnlyAgent._select_model() |
+| stt_provider | STT_PROVIDER | (unset) | ModalityPreprocessor.transcribe() |
+| document_extractor | DOCUMENT_EXTRACTOR_PROVIDER | (unset) | ModalityPreprocessor.extract() |
+| max_audio_duration_seconds | MAX_AUDIO_DURATION_SECONDS | 600 | checked before transcribe() — NFRViolationError on breach |
+| max_document_pages | MAX_DOCUMENT_PAGES | 50 | checked before extract() — NFRViolationError on breach |
+
 ### RAG
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
 | faithfulness_threshold | FAITHFULNESS_THRESHOLD | 0.85 | BaseRAGPipeline._evaluate_answer(); BasePipeline RAG eval gate |
 | rag_top_k | RAG_TOP_K | 5 | BaseRAGPipeline.retrieve() — result count |
-| embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | BaseRAGPipeline.__embed() |
+| rag_candidates | RAG_CANDIDATES | 20 | v1.25.0: BaseRAGPipeline.retrieve() — passages searched for a bound reranker to choose from (at least rag_top_k); without a reranker it is not used |
+| embedding_model | EMBEDDING_MODEL | 'amazon.titan-embed-text-v1' | not read by core (E2A-092): the pipeline uses its embedding_model object |
 | hybrid_alpha | HYBRID_ALPHA | 0.5 | BaseRAGPipeline._search_index() — vector vs keyword weight |
 | similarity_metric | SIMILARITY_METRIC | 'COSINE' | BaseRAGPipeline._search_index() io_config |
 | index_name | INDEX_NAME | (unset) | BaseRAGPipeline._search_index() — index / collection |
@@ -4901,12 +5003,13 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 |---|---|---|---|
 | timeout | TOOL_TIMEOUT | 5.0 | BaseToolService.__http_post() |
 | retries | TOOL_RETRIES | 3 | BaseToolService.execute() |
-| tool_base_url | TOOL_BASE_URL | 'http://localhost' | RestToolService.get_endpoint() |
+| tool_base_url | TOOL_BASE_URL | 'http://localhost' | RestToolService._get_endpoint() |
 | auth_token | TOOL_AUTH_TOKEN | (unset) | BaseToolService.__http_post() |
-| mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService.get_endpoint() |
+| mcp_server_url | MCP_SERVER_URL | (unset) | MCPToolService._get_endpoint() |
 | mcp_protocol_version | MCP_PROTOCOL_VERSION | '2025-06-18' | BaseMCPServer.serve() |
+| mcp_client_protocol_version | MCP_CLIENT_PROTOCOL_VERSION | (unset) | v1.25.0: provider MCP gateway tools — the revision the client speaks; unset: what client and server agree on |
 | mcp_server_name | MCP_SERVER_NAME | 'e2a-mcp-server' | BaseMCPServer — logging identity |
-| tool_filter | MCP_TOOL_FILTER | (unset) | BaseMCPServer — exposed-tool allow-list |
+| tool_filter | MCP_TOOL_FILTER | (unset) | not read by core (E2A-092): override BaseMCPServer._list_tools(); a call is not checked against it |
 | mcp_server_registry | MCP_SERVER_REGISTRY_PATH | {} | _resolve_tool_call() — checked first |
 | tool_registry | TOOL_REGISTRY_PATH | {} | _get_tool_service() — fallback path |
 | default_transport | DEFAULT_TOOL_TRANSPORT | 'http' | _get_tool_service() — final fallback |
@@ -4917,8 +5020,8 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
-| shadow_mode_enabled | SHADOW_MODE_ENABLED | False | BaseWorkflow.execute() — Blue-Green / shadow trials |
-| shadow_target_pipeline | SHADOW_TARGET_PIPELINE | (unset) | BaseWorkflow.execute() — shadow target |
+| shadow_mode_enabled | SHADOW_MODE_ENABLED | False | not read by core (E2A-092): for your own shadow trials |
+| shadow_target_pipeline | SHADOW_TARGET_PIPELINE | (unset) | not read by core (E2A-092): for your own shadow trials |
 | prompt_store_url | PROMPT_STORE_URL | (unset) | BasePromptRegistry.get_prompt() |
 | default_version | PROMPT_DEFAULT_VERSION | 'latest' | BasePromptRegistry.get_prompt() |
 | deployment_strategy | DEPLOYMENT_STRATEGY | 'BLUE_GREEN' | BasePipeline._execute_deployment_rollout() |
@@ -4976,7 +5079,7 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
 | cache_fill_timeout_seconds | CACHE_FILL_TIMEOUT_SECONDS | 5.0 | BaseCacheStore.get_or_load() — follower wait for the in-flight fill |
-| cache_fill_on_timeout | CACHE_FILL_ON_TIMEOUT | 'load' | BaseCacheStore.get_or_load() — follower policy on fill timeout: load | stale | raise |
+| cache_fill_on_timeout | CACHE_FILL_ON_TIMEOUT | 'load' | BaseCacheStore.get_or_load() — follower policy on fill timeout: load \| stale \| raise |
 
 ### Build (AI-DLC)
 

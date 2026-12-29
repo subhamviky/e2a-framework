@@ -13,9 +13,9 @@
 | Framework | E2A — Enterprise-to-Agentic Architecture Framework |
 | Document type | Design Document (HLD + LLD) |
 | Author | Subham Gupta, Principal Platform Architect |
-| Source baseline | `subhamviky/e2a-framework` `v1.2.0` — `reference/e2a_cqrs_base.py` (unchanged since baseline 32c99c0) and the shared contracts it imports through `e2a_base` from the `e2a` package |
-| Date | 13 November 2026 (E2A v1.2.0; baseline 7 November 2026) |
-| Status | Aligned to E2A v1.2.0; the profile's own classes did not change in v1.2 (Section 16) |
+| Source baseline | `subhamviky/e2a-framework` `v1.2.0` — `reference/e2a_cqrs_base.py` (changed since in v1.20.0, v1.20.2, v1.22.0, v1.23.0 and v1.27.0, Section 16) and the shared contracts it imports through `e2a_base` from the `e2a` package |
+| Date | 29 December 2026 (v1.28.0: read against the code again); 13 November 2026 (E2A v1.2.0; baseline 7 November 2026) |
+| Status | Aligned to the code at E2A v1.28.0 |
 
 ## Current implementation and release context
 
@@ -149,7 +149,7 @@ The CQRS profile therefore keeps everything that is profile-independent and repl
 | UC-3 | Concurrent writers on one aggregate | Both execute; `put_if_version` commits one | Loser receives `status = CONFLICT`; nothing dead-lettered; no outbox record from the loser |
 | UC-4 | Read a resource | Edge invokes Tier 2 synchronously → `fetch()` → cache hit, or single-flight miss to read replica | One database read per key per process however many concurrent callers |
 | UC-5 | Read after own write | `_synchronize_cache()` evicts or hydrates the key inside the command | The next read cannot observe the pre-write value from cache |
-| UC-6 | High-value command needs approval | Governance raises `DehydrationInterrupt` after persisting state | `status = AWAITING_WEBHOOK`; key stays claimable for the resumed run |
+| UC-6 | High-value command needs approval | `_requires_approval()` or the request asks; governance raises `DehydrationInterrupt`; the checkpoint is stored; `resume(checkpoint_id, decision)` | `status = AWAITING_WEBHOOK`; decided once, by a person who is not the requester; the command then runs under its original key |
 | UC-7 | Commit outcome unknown | Subclass sets `state['outcome'] = UNKNOWN` | Key parked; reconciler confirms truth and replays only `NOT_COMMITTED`, once |
 | UC-8 | Fan out a committed event | CDC / outbox sweeper publishes → partitioned consumers apply through their own claim | Per-aggregate ordering; effectively-once at the consumer |
 | UC-9 | Compensate a failed batch | Task queue → Saga edge evaluates `failed_keys` | Clean batch commits; failed items are isolated, compensated and dead-lettered |
@@ -159,14 +159,14 @@ The CQRS profile therefore keeps everything that is profile-independent and repl
 - **No LLM call on the request path.** A workload that needs reasoning, retrieval or tool selection belongs on the agentic profile.
 - **No exactly-once delivery.** The guarantee is effectively-once *material effects* under at-least-once delivery.
 - **No cross-aggregate ordering or distributed transactions.** Ordering is per partition (tenant + aggregate); cross-aggregate invariants use the Saga edge or a single-store transaction.
-- **No consumer base class.** Tier 4 consumers are a runtime obligation built from existing primitives (Section 11).
+- **No consumer loop.** Hosting the loop of a Tier 4 consumer is a runtime obligation; since v1.7.0 `IdempotentConsumer` in `e2a.messaging` handles the messages (Section 11).
 - **Reads are never compensated.** A failed query has no side effect; it is returned as an error, never sent to the Saga or DLQ.
 
 ## 4. Design Principles and Invariants
 
 ### 4.1 Principles
 
-1. **Governed entry points** (E2A v1.2; was "single public entry point per class"). Each CQRS class has exactly one capability and so one public method — `execute`, `mutate`, `fetch`, `validate`, `enforce_governance_gate`, `record_telemetry`. Everything else is a protected hook or a name-mangled base-owned step.
+1. **Governed entry points** (E2A v1.2; was "single public entry point per class"). Each CQRS class has one public method per capability — `execute` and, since v1.22.0, `resume`; `mutate`, `fetch`, `validate`, `enforce_governance_gate`, `record_telemetry`. Everything else is a protected hook or a name-mangled base-owned step.
 2. **Template method, not framework magic.** Base classes own the control flow; subclasses fill well-named hooks. A missing hook fails at instantiation, never silently in production.
 3. **Propagate, never store.** Request-scoped fields travel as arguments; none is held on `self`, so one instance is safe to share across concurrent requests.
 4. **Concurrency is owned by invariant.** Each shared-resource risk is assigned to exactly one class, contract or config key. There is no global concurrency manager.
@@ -320,11 +320,13 @@ Inside `execute()` these are bundled into a `common` dict and passed as keyword 
 | `correlation_id`, `idempotency_key` | R | Optional caller-supplied values (kwargs win). |
 | `action` / `resource` | R | Passed to `_get_command_service()` / `_get_query_service()` for routing. |
 | `expected_version`, `fencing_token` | R | OCC and lease evidence, copied into `common` if present. |
-| `requires_manual_approval`, `approval_granted` | R | Trigger dehydration in the governance gate. |
+| `requires_manual_approval` | R | Asks for an approval in the governance gate. The policy asks through `_requires_approval()`; the request cannot decline that (v1.22.0). |
+| `approval_granted`, `approved_by`, `checkpoint_id`, `decision_reason` | — | Removed from every incoming request: only `resume()` approves (v1.22.0). |
 | `pending_external_call` | R | Triggers `_verify_sandbox_profile()`. |
-| `cumulative_requests_in_window` | R | Current tenant usage compared against `io_config['max_requests_per_window']`. |
+| `cumulative_requests_in_window` | R | Current tenant usage compared against `max_requests_per_window`. The edge (T0/T1) counts and owns the window, and must overwrite a value that a client sends (O-5). |
 | `outcome` | R | A `PhysicalOutcome`; `UNKNOWN` parks the claim. |
 | `result` | R | Included in the replayable result. |
+| `requested_by`, `user_id` | R | The requester, for the four-eyes check of `resume()`. |
 | `status` | W | Terminal status (Table 14). |
 | `conflict`, `idempotency_status`, `replayed` | W | Conflict detail, raw claim status, replay marker. |
 | `message_log`, `failed_keys` | W | Always written back on exit (except short-circuit, which writes an empty `failed_keys`). |
@@ -344,11 +346,12 @@ Inside `execute()` these are bundled into a `common` dict and passed as keyword 
 | `CONFLICT` | Fingerprint mismatch on claim, or `ConcurrencyConflict` from the store | Reload, re-evaluate, resubmit (new key for a new payload). |
 | `RECOVERY_REQUIRED` | Prior owner's lease expired or outcome `UNKNOWN` | Wait for the reconciler. |
 | `FAILED_FINAL` | A deterministic failure is on record | Submit a corrected request with a new key. |
-| `AWAITING_WEBHOOK` | `DehydrationInterrupt` | Resume after approval webhook. |
+| `AWAITING_WEBHOOK` | `DehydrationInterrupt` | Decide with `resume(state['checkpoint_id'], decision)`. |
+| `REJECTED` | `resume()` with a refusal | Nothing ran. |
 
 ### 6.4 Configuration keys
 
-All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from the central registry (`e2a/config.py`, re-exported by `e2a_base`). This profile adds no keys of its own; its one profile-specific default is `max_latency` = 1.0 s under scope `CQRS`.
+All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from the central registry (`e2a/config.py`, re-exported by `e2a_base`). Its own key is `max_requests_per_window` (registered in v1.28.0); its one profile-specific default is `max_latency` = 1.0 s under scope `CQRS`.
 
 **Table 15 — Configuration consumed by the CQRS path**
 
@@ -356,7 +359,10 @@ All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from 
 |---|---|---|
 | `observability_engine` | — | `execute()` `finally`; absent → local structured logging. |
 | `governance_engine` | — | `execute()`; absent → gate skipped (fail-open — bind in production). |
+| `max_requests_per_window` | none | Tenant request quota in the governance gate (enforced since v1.28.0). |
 | `idempotency_store` | — | `execute()` claim; absent → no claim (bind in production). |
+| `checkpoint_store` | — | A paused command and `resume()`; absent → a warning, and the command cannot be resumed (v1.22.0). |
+| `approval_ttl_seconds` | none | How long a paused command can be decided (v1.27.0). |
 | `transactional_store` | — | `_commit_versioned()`; absent or no `_entity_key()` → no OCC. |
 | `cache_store` | — | `fetch()` single-flight; absent → `_read_from_cache()` / `_write_to_cache()` hooks. |
 | `io_config_prefix` | `io_` | `_resolve_io_config()`. |
@@ -380,9 +386,9 @@ All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from 
 
 | Module | Contents |
 |---|---|
-| `reference/e2a_cqrs_base.py` | `DehydrationInterrupt`, `NFRViolationError`, `_PropagationMixin`, `BaseObservability`, `BaseGovernanceFramework`, `ValidationResult`, `BaseValidationService`, `BaseOrchestrator`, `BaseCommandService`, `BaseQueryService`. "Drop into `src/`, import and subclass — never modify." |
-| `reference/e2a_base.py` (imported) | `resolve_config`, `Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `PhysicalOutcome`, `ConcurrencyConflict`, `DeadlineExceeded`, `AdmissionTimeout`, `_DETERMINISTIC_ERRORS`, `BaseIdempotencyStore`, `BaseTransactionalStore`, `BaseCacheStore`; also the repair classes `BaseDistributedLock`, `BaseOutboxSweeper`, `BaseReconciliationService`. |
-| `reference/e2a_inmemory_adapters.py` | Test doubles: `InMemoryIdempotencyStore`, `InMemoryTransactionalStore`, `InMemoryCacheStore`, `InMemoryLease`. |
+| `reference/e2a_cqrs_base.py` | `_PropagationMixin`, `BaseObservability`, `BaseGovernanceFramework`, `ValidationResult`, `BaseValidationService`, `BaseOrchestrator`, `BaseCommandService`, `BaseQueryService`. "Drop into `src/`, import and subclass — never modify." |
+| `reference/e2a_base.py` (imported) | `resolve_config`, `Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `PhysicalOutcome`, `ConcurrencyConflict`, `DeadlineExceeded`, `AdmissionTimeout`, `_DETERMINISTIC_ERRORS`, `DehydrationInterrupt`, `NFRViolationError` (v1.20.0), `BaseIdempotencyStore`, `BaseTransactionalStore`, `BaseCacheStore`; also the repair classes `BaseDistributedLock`, `BaseOutboxSweeper`, `BaseReconciliationService`. |
+| `reference/e2a_inmemory_adapters.py` | Test doubles: `InMemoryIdempotencyStore`, `InMemoryTransactionalStore`, `InMemoryCacheStore`, `InMemoryLease`, `InMemoryCheckpointStore`. |
 | `src/…` (project) | Concrete orchestrator, command and query services, validators, governance and observability engines, store adapters. |
 
 ### 7.2 Class catalogue
@@ -399,12 +405,12 @@ All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from 
 | `ValidationResult` | cqrs | Implemented | HTTP-400-serialisable dict. |
 | `BaseGovernanceFramework` | cqrs | Implemented (ABC) | Quota, dehydration, sandbox, firewall; CQRS-adapted. |
 | `BaseObservability` | cqrs | Implemented (ABC) | Enrich, derive metrics, ship logs/metrics/traces. |
-| `DehydrationInterrupt`, `NFRViolationError` | cqrs | Implemented | Signal and NFR-breach exceptions (CQRS-local definitions). |
+| `DehydrationInterrupt`, `NFRViolationError` | base | Implemented | Signal and NFR-breach exceptions; one definition for both profiles since v1.20.0. |
 | `Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `PhysicalOutcome` | base | Implemented | Shared concurrency value types. |
 | `BaseIdempotencyStore`, `BaseTransactionalStore`, `BaseCacheStore` | base | Implemented (ABC ports) | Claim, conditional commit, cache with single-flight. |
 | `ConcurrencyConflict`, `DeadlineExceeded`, `AdmissionTimeout` | base | Implemented | Typed concurrency outcomes. |
 | `BaseOutboxSweeper`, `BaseReconciliationService`, `BaseDistributedLock` | base | Implemented (ABC) | Scheduled repair under a lease (Section 11). |
-| Tier 4 consumer | — | Runtime obligation | Partitioned handler loop (Section 11.1). |
+| `IdempotentConsumer` | `e2a.messaging` | Implemented (v1.7.0) | Applies a message through its own claim (Section 11.1). The loop that hosts it is a runtime obligation. |
 
 ### 7.3 Orchestration layer
 
@@ -463,18 +469,20 @@ Each contract card lists the class's purpose, its collaborators and invariants, 
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `execute` | entry | `(state: dict, config: dict = None, **kwargs) → dict` | **Pre:** `state['tenant_id']` present, else `ValueError`. **Steps:** resolve `correlation_id` (kwargs › state › uuid4), `io_config`, `deadline`, `idempotency_key`; classify read/write; for commands with an idempotency store, `claim()` and short-circuit unless `CLAIMED`; governance gate; route; map exceptions (Table 25); in `finally` ship telemetry, settle the claim, dead-letter command failures, write back `message_log` / `failed_keys`. **Never raises** for service errors — they are converted to state and passed to `_handle_error()`. |
+| `execute` | entry | `(state: dict, config: dict = None, **kwargs) → dict` | **Pre:** `state['tenant_id']` present, else `ValueError`; an engine or store of another class in `config` → `TypeError` (v1.22.0). An approval in the request is removed. **Steps:** resolve `correlation_id` (kwargs › state › uuid4), `io_config`, `deadline`, `idempotency_key`; classify read/write; for commands with an idempotency store, `claim()` and short-circuit unless `CLAIMED`; governance gate; route; map exceptions (Table 25); in `finally` ship telemetry, settle the claim, dead-letter command failures, write back `message_log` / `failed_keys`. **Never raises** for service errors — they are converted to state and passed to `_handle_error()`. |
+| `resume` | entry (v1.22.0) | `(checkpoint_id, decision, config=None, tenant_id=None, **kwargs) → dict` | Decide a paused command: `{approved, decided_by, reason}`. Needs `checkpoint_store`. Refuses with `ResumeRefused` (`UNKNOWN_CHECKPOINT`, `ALREADY_DECIDED`, `APPROVAL_EXPIRED`, `DECIDER_REFUSED`). Approved: the stored request runs from its start under its original key. Rejected: `status = REJECTED`, nothing runs. |
+| `_authorize_decision` | default (v1.22.0) | `(checkpoint, decision, config=None, **kwargs) → bool` | Four eyes: a named decider who is not the requester. |
 | `_is_read_scenario` | hook | `(state, config) → bool` | Return `True` for queries. Must be pure and cheap; drives claim, routing and DLQ policy. |
 | `_get_query_service` | hook | `(resource: str, config) → BaseQueryService` | Resolve the read service for `state['resource']`. May return a shared instance. |
 | `_get_command_service` | hook | `(action: str, config) → BaseCommandService` | Resolve the write service for `state['action']`. |
 | `_generate_idempotency_key` | hook | `(state, config, **kwargs) → str` | Mint a deterministic key from business content when the client supplied none. Must be stable across redeliveries of the same request. |
 | `_handle_error` | hook | `(error, state, config, **kwargs) → None` | Map a failure to a caller-visible error shape (for example HTTP status). Called after `failed_keys` is appended; must not raise. |
-| `_request_fingerprint` | default | `(state, config=None, **kwargs) → str` | SHA-256 of `state` minus volatile keys (`correlation_id`, `idempotency_key`, `message_log`, `failed_keys`, `deadline`, `status`, `result`, `outcome`, `conflict`), JSON with sorted keys. Override to fingerprint a canonical DTO instead. |
+| `_request_fingerprint` | default | `(state, config=None, **kwargs) → str` | SHA-256 of `state` minus volatile keys (`correlation_id`, `idempotency_key`, `message_log`, `failed_keys`, `deadline`, `status`, `result`, `outcome`, `conflict`, `cumulative_requests_in_window` (v1.28.0) and the fields of an approval), JSON with sorted keys. Override to fingerprint a canonical DTO instead. |
 | `_replayable_result` | default | `(state, config=None, **kwargs) → dict` | Subset of `state` stored on `complete()` and returned on `REPLAY`: keys `result` and `outcome`. Must be post-redaction. |
 | `__resolve_deadline` | template | `(config, kwargs) → Deadline \| None` | Pops `deadline` from kwargs and coerces it; else `Deadline.after(request_deadline_seconds)` when > 0; else `None`. |
 | `__resolve_idempotency` | template | `(state, config=None, **kwargs) → str` | Client key (kwargs › state) wins; else `_generate_idempotency_key()`. Derives the key only — ownership is the claim. |
 | `__short_circuit` | template | `(state, claim, message_log, correlation_id) → dict` | Map claim status to `state['status']` (Table 14), copy `result`/`outcome` on `REPLAY`, log `idempotent_short_circuit`, return with empty `failed_keys`. No service, governance or telemetry call. |
-| `__settle_claim` | template | `(store, key, tenant_id, owner, state, failed_keys, released, error, config, committed) → None` | Exactly one of `complete()` / `fail()` per owned claim (Figure 15). A committed command is completed even when something else failed. |
+| `__settle_claim` | template | `(store, key, tenant_id, owner, state, failed_keys, released, error, config, committed) → None` | Exactly one of `complete()` / `fail()` per owned claim (Figure 15). A committed command is completed even when something else failed. When the process is cancelled or exits, the claim is not settled: it stays `IN_PROGRESS` and then answers `RECOVERY_REQUIRED` (v1.20.2). |
 
 ### 8.2 BaseCommandService
 
@@ -495,8 +503,8 @@ Each contract card lists the class's purpose, its collaborators and invariants, 
 | `_execute_business_logic` | hook | `(validated_input: BaseModel, config, **kwargs) → BaseModel` | Pure domain decision producing the output DTO. No I/O to the outbox or cache. May set `outcome` on the DTO for external side effects. |
 | `_entity_key` | default | `(processed_dto, **kwargs) → str \| None` | Durable aggregate key. `None` (default) opts out of OCC. Return e.g. `f"{tenant}:order:{id}"` to opt in. |
 | `_commit_versioned` | default | `(processed_dto, config, **kwargs) → CommitResult \| None` | With an entity key and a bound `BaseTransactionalStore`: `put_if_version(key, dto.dict(), expected_version, config, fencing_token=…)`. `CONFLICT` / `FENCED` → `ConcurrencyConflict`. Override to commit aggregate and outbox in one store transaction. |
-| `_execute_outbox_commit` | hook | `(processed_dto, config, **kwargs) → None` | Write the domain event to the outbox in the same local transaction scope as the state change. Must not publish to Tier 4 itself — CDC / sweeper owns that hop. Should be idempotent if not transactional with the aggregate. |
-| `_synchronize_cache` | hook | `(processed_dto, config, **kwargs) → None` | Evict or hydrate the affected tenant-scoped cache key synchronously, before `mutate()` returns (read-after-write). |
+| `_execute_outbox_commit` | hook | `(processed_dto, config, **kwargs) → None` | Write the domain event to the outbox in the same local transaction scope as the state change. Must not publish to Tier 4 itself — CDC / sweeper owns that hop. Should be idempotent if not transactional with the aggregate. If it fails after a versioned commit, the outcome is `UNKNOWN` and the key waits for reconciliation (v1.20.2). |
+| `_synchronize_cache` | hook | `(processed_dto, config, **kwargs) → None` | Evict or hydrate the affected tenant-scoped cache key synchronously, before `mutate()` returns (read-after-write). A failure is logged as `cache_sync_failed`, not raised: the command is saved (v1.20.2). |
 | `_commit_gate` | helper | `(key, failed_keys, config, **kwargs) → bool` | From the mixin: blocks keys already in `failed_keys`; advisory OCC check against `actual_version_lookup` when `expected_version` is supplied; disabled by `commit_gate_enabled=False`. |
 
 ### 8.3 BaseQueryService
@@ -548,13 +556,14 @@ Each contract card lists the class's purpose, its collaborators and invariants, 
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `enforce_governance_gate` | entry | `(state, io_config, config=None, **kwargs) → dict` | Order: quota → dehydration (if `requires_manual_approval` and not `approval_granted`) → sandbox check (if `pending_external_call`) → semantic firewall. Returns the sanitised state. |
-| `__enforce_tenant_quota` | template | `(state, io_config) → None` | `state['cumulative_requests_in_window'] ≥ io_config['max_requests_per_window']` → `NFRViolationError`. |
+| `enforce_governance_gate` | entry | `(state, io_config, config=None, **kwargs) → dict` | Order: quota → dehydration (if `requires_manual_approval` or `_requires_approval()`, and this is not a run that `resume()` approved) → sandbox check (if `pending_external_call`) → semantic firewall. Returns the sanitised state. |
+| `_requires_approval` | default (v1.22.0) | `(state, config, **kwargs) → bool` | Does the policy want an approval, for example `amount > limit`? Default `False`. |
+| `__enforce_tenant_quota` | template | `(state, io_config, config) → None` | `state['cumulative_requests_in_window'] ≥ max_requests_per_window` → `NFRViolationError`. The limit comes from `io_config`, else from `config` (v1.28.0); none → no quota. A number in a text counts. A count that is negative or no number is refused, and the claim stays retryable. No count: a warning, and the request passes. |
 | `__trigger_dehydration` | template | `(state, config, **kwargs) → None` | Calls `_dehydrate_state_to_perimeter()` then raises `DehydrationInterrupt`. |
 | `_execute_semantic_firewall` | hook | `(state, config, **kwargs) → dict` | Detect injection patterns; redact PII before business logic. |
 | `_verify_sandbox_profile` | hook | `(config, **kwargs) → None` | Assert the outbound call runs inside an isolated egress / IAM boundary; raise if not. |
 | `_circuit_breaker` | hook | `(failures: int, config, **kwargs) → bool` | Trip on repeated downstream failures. Declared but not called by the base gate — call it from service hooks (Section 15). |
-| `_dehydrate_state_to_perimeter` | hook | `(state, correlation_id, tenant_id, config) → None` | Persist resumable state to the Tier 3 perimeter before the interrupt. |
+| `_dehydrate_state_to_perimeter` | hook | `(state, correlation_id, tenant_id, config) → None` | Persist or announce the pause before the interrupt. What `resume()` needs is stored by `execute()` in `checkpoint_store`. |
 
 ### 8.6 BaseObservability (CQRS-adapted)
 
@@ -597,14 +606,15 @@ Each contract card lists the class's purpose, its collaborators and invariants, 
 
 | Exception | Raised by | Handling |
 |---|---|---|
-| `ValueError` (missing tenant) | `execute()` pre-check | Propagates to the caller (no claim taken). |
+| `ValueError` (missing tenant), `TypeError` (an engine of another class) | `execute()` pre-check | Propagates to the caller (no claim taken). |
+| `ResumeRefused` | `resume()` | Propagates to the caller; nothing ran. |
 | `DehydrationInterrupt` | Governance gate | `status = AWAITING_WEBHOOK`; claim `fail(retryable=True)`; no DLQ. |
 | `ConcurrencyConflict` | `_commit_versioned()` | `status = CONFLICT`; `conflict` set; claim `fail(retryable=True)`; no DLQ. |
 | `NFRViolationError` (quota, latency) | Governance gate, `fetch()` | Generic branch: `failed_keys += key`; `_handle_error()`; claim `fail(retryable=True)`; DLQ for commands. |
 | `DeadlineExceeded` | `Deadline.check()` | As `NFRViolationError` (subclass). |
 | `AdmissionTimeout` | `get_or_load()` follower with policy `raise` | As `NFRViolationError` (query path: no DLQ). |
 | `ValueError` / `TypeError` / `PermissionError` | DTO validation, hooks | Generic branch; claim `fail(retryable=False)` → `FAILED_FINAL`; DLQ for commands. |
-| Any other `Exception` | Hooks, stores | Generic branch; claim `fail(retryable=True)`; DLQ for commands. |
+| Any other `Exception` | Hooks, stores | Generic branch; claim `fail(retryable=True)`; DLQ for commands. After a versioned commit the outcome is `UNKNOWN`: parked, not repeated. |
 
 ### 8.9 Shared concurrency contracts (summary)
 
@@ -711,7 +721,7 @@ Each risk has exactly one owner. No global concurrency manager exists, and none 
 | Two writers, same `expected_version` | `put_if_version` | One commits; loser `CONFLICT`, key `FAILED_RETRYABLE` | No |
 | Writer with superseded lease | `put_if_version` + fencing token | `CONFLICT` (`FENCED`) | No |
 | Deadline already expired | `Deadline.check()` | Failure | Yes |
-| Commit outcome unknown | `state['outcome'] == UNKNOWN` | Parked for reconciliation | No |
+| Commit outcome unknown | `state['outcome'] == UNKNOWN` | Parked for reconciliation | No, unless the run failed (then its key is in `failed_keys`) |
 | Deterministic error | `_DETERMINISTIC_ERRORS` | `FAILED_FINAL` | Yes |
 
 ### 10.3 Consistency model
@@ -729,7 +739,7 @@ Each risk has exactly one owner. No global concurrency manager exists, and none 
 
 ### 11.1 Tier 4 consumer model (runtime obligation)
 
-The scaffold deliberately ships no consumer base class. A domain-event consumer is a thin runtime around existing contracts — `claim`, `complete`, `fail`, `Deadline`, `ResiliencePolicy` — and must meet the obligations below.
+Since v1.7.0 `e2a.messaging` has `IdempotentConsumer` (`consume()`, `settle()`) and `BrokerOutboxSweeper` over a `BaseMessageBroker`: a message is applied through its own claim, retried, and dead-lettered after too many deliveries. The loop that hosts it is yours. It, or a consumer of your own on `claim`, `complete`, `fail`, `Deadline` and `ResiliencePolicy`, must meet the obligations below.
 
 ![Figure 17 — Tier 4 consumer handler contract](images/15_flow_consumer.png)
 
@@ -800,11 +810,13 @@ Little's Law: in-flight commands = command rate × mean handler time. At the des
 | `routing_to_command_service` | `execute()` | Command routed (→ `command_count`). |
 | `routing_to_query_service` | `execute()` | Query routed (→ `query_count`). |
 | `idempotent_short_circuit` | `__short_circuit()` | Duplicate / in-progress / conflict short-circuit (`claim_status`). |
-| `orchestrator_dehydrated` | `execute()` | Awaiting approval webhook. |
+| `orchestrator_dehydrated` | `execute()` | Awaiting an approval. |
 | `concurrency_conflict` (WARN) | `execute()` | Lost OCC race. |
 | `dto_validation_failed` (ERROR) | `mutate()` | Schema rejection. |
 | `commit_gate_rejected` (WARN) | `mutate()` | Advisory gate blocked the key. |
+| `cache_sync_failed` (ERROR) | `mutate()` | The command is saved; the old cache entry lives until its TTL. |
 | `command_mutation_complete` | `mutate()` | Includes `latency`. |
+| `command_latency_slo_breached` (WARN) | `mutate()` | Slower than `max_latency`; not raised. |
 | `query_cache_hit` / `query_cache_miss` | `fetch()` | Cache effectiveness. |
 | `query_fetch_complete` | `fetch()` | Includes `latency`. |
 
@@ -818,7 +830,7 @@ Platform metrics from the shared catalogue that matter most for this profile: `e
 2. **Implement the command service.** Subclass `BaseCommandService`; implement `_execute_business_logic`, `_execute_outbox_commit`, `_synchronize_cache`. Override `_entity_key` to opt in to OCC.
 3. **Implement the query service.** Subclass `BaseQueryService`; implement the four hooks; fold `tenant_id` into the cache key; read through the replica credential.
 4. **Implement the orchestrator.** Subclass `BaseOrchestrator`; implement read classification, the two service resolvers, deterministic key generation and error mapping.
-5. **Bind engines and ports in config.** `idempotency_store`, `transactional_store`, `cache_store`, `governance_engine`, `observability_engine`. All five should be bound in production.
+5. **Bind engines and ports in config.** `idempotency_store`, `transactional_store`, `cache_store`, `governance_engine`, `observability_engine`, and `checkpoint_store` if a command can need an approval. All should be bound in production.
 6. **Register validators.** Add per-intent validators to `BaseValidationService.validator_registry`; keep `strict_mode` on.
 7. **Register project config keys** with `register_config_key()` in `src/settings.py` — never edit the scaffold.
 8. **Run the scaffold-compliance gate**, including `validate_capacity()`, before deploy.
@@ -865,7 +877,7 @@ class OrderOrchestrator(BaseOrchestrator):
 
 ## 14. Verification
 
-Tests below run against the in-memory doubles in `e2a_inmemory_adapters.py`. Rows marked *runtime* need the consumer runtime or a load environment and are not claimed as passed by the scaffold.
+Tests below run against the in-memory doubles in `e2a_inmemory_adapters.py`. The approval path is in `tests/test_v1220.py` and `tests/test_v1270.py`. Rows marked *runtime* need the consumer runtime or a load environment and are not claimed as passed by the scaffold.
 
 **Table 34 — Race and saturation test matrix**
 
@@ -907,11 +919,12 @@ The following were found by reading the reference implementation against this de
 | O-6 | The CQRS `_commit_gate()` reads `commit_gate_enabled` from kwargs/config only; the agentic mixin uses `resolve_config()`. | The `COMMIT_GATE_ENABLED` environment variable is ignored on this profile. | Align with `resolve_config()`; the mixin is a CQRS-local copy and can drift. |
 | O-7 | The commit-gate rejection returns `output_dto_model(status='blocked', reason=…)`. | Output DTOs without `status` / `reason` fields (or with required fields) fail with a validation error. | Give command output models these optional fields, as the smoke test does. |
 | O-8 | When `cache_store` is bound, `_write_to_cache()` is never called, but remains abstract. | Subclasses must still implement a hook that is unused on the preferred path. | Implement as a no-op when a `cache_store` is always bound. |
-| O-9 | Governance, idempotency and observability are fail-open when not bound. | A misconfigured deployment silently loses quota, claims or telemetry. | Assert all five ports and engines in the scaffold-compliance gate for production. |
+| O-9 | Governance, idempotency and observability are fail-open when not bound. | A misconfigured deployment silently loses quota, claims or telemetry. An engine of the wrong class is refused since v1.22.0. | Assert all five ports and engines in the scaffold-compliance gate for production. |
+| O-10 (resolved in v1.28.0) | `__enforce_tenant_quota()` read `max_requests_per_window` from `io_config`, but `_resolve_io_config()` keeps only `io_`-prefixed keys. | The limit was always infinite: the tenant quota was never enforced (reproduced). | Fixed (E2A-097): the limit is also read from `config`, as `max_requests_per_window` or `io_max_requests_per_window`. Without it nothing is limited, as before. The count and its window stay with the edge (O-5). |
 
 ## 16. E2A v1.2 and This Profile
 
-E2A v1.2.0 changed the agentic core (E2A Framework Design Document, Section 15); this profile's classes are unchanged, and its tests pass unchanged.
+E2A v1.2.0 changed the agentic core (E2A Framework Design Document, Section 15); this profile's classes did not change in v1.2, and its tests passed unchanged.
 
 **Table 36 — What v1.2 means for the CQRS profile**
 
@@ -923,6 +936,17 @@ E2A v1.2.0 changed the agentic core (E2A Framework Design Document, Section 15);
 | Typed governance refusals | Not used by this profile: its gate raises `NFRViolationError` and the deterministic errors, as before. |
 
 An agentic service and a CQRS service still meet at the shared contracts (claims, outcomes, deadlines, stores), which v1.2 did not change.
+
+**Changes to this profile since v1.2**
+
+| Release | Change |
+|---|---|
+| v1.20.0 | One definition of `DehydrationInterrupt` and `NFRViolationError` for both profiles; a slow command returns its result instead of failing |
+| v1.20.2 | A failure after the save parks the key or is only logged; a cancelled run leaves its claim to recovery |
+| v1.22.0 | `resume()`, the checkpoint and `_requires_approval()`; an engine of the wrong class is refused |
+| v1.23.0 | The same command sent again while it waits keeps its one approval task |
+| v1.27.0 | `approval_ttl_seconds`, and a reason for a decision |
+| v1.28.0 | The tenant quota is enforced |
 
 ## Appendix A. Glossary
 
@@ -946,17 +970,17 @@ An agentic service and a CQRS service still meet at the shared contracts (claims
 
 | Requirement / HLD element | Class / method | Code anchor (`reference/`) |
 |---|---|---|
-| G-1, UC-1/2, INV-02/03 | `BaseOrchestrator.execute` claim; `_request_fingerprint` | `e2a_cqrs_base.py` L265–299, L358 |
-| INV-04 | `__settle_claim` | `e2a_cqrs_base.py` L395 |
-| G-2, UC-3, INV-05 | `BaseCommandService._commit_versioned` | `e2a_cqrs_base.py` L456; `e2a/ports.py` `put_if_version` L87 |
-| G-3, UC-4 | `BaseQueryService.fetch`; `BaseCacheStore.get_or_load` | `e2a_cqrs_base.py` L489; `e2a/ports.py` L140 |
-| UC-5 | `_synchronize_cache` | `e2a_cqrs_base.py` L480 |
-| G-4, INV-10 | `__resolve_deadline`; `Deadline` | `e2a_cqrs_base.py` L370; `e2a/core.py` L64 |
-| G-5, UC-7, INV-08 | `__settle_claim` UNKNOWN branch; `BaseReconciliationService` | `e2a_cqrs_base.py` L400; `e2a/ports.py` L480 |
-| UC-6 | `BaseGovernanceFramework.__trigger_dehydration` | `e2a_cqrs_base.py` L192 |
-| INV-06/07 | `execute` except branches; DLQ guard | `e2a_cqrs_base.py` L315–341 |
-| G-6 | `BaseGovernanceFramework`, `BaseObservability` | `e2a_cqrs_base.py` L92, L159 |
-| T1 edge | `BaseValidationService.validate` | `e2a_cqrs_base.py` L234 |
-| Central config | `resolve_config` | `e2a/config.py` L231 |
-| Capacity gate | `validate_capacity` | `e2a/resilience.py` L242 |
-| Scheduled repair | `BaseOutboxSweeper`, `BaseDistributedLock` | `e2a/ports.py` L422, L322 |
+| G-1, UC-1/2, INV-02/03 | `BaseOrchestrator.execute` claim; `_request_fingerprint` | `e2a_cqrs_base.py` L388, L467 |
+| INV-04 | `__settle_claim` | `e2a_cqrs_base.py` L504 |
+| G-2, UC-3, INV-05 | `BaseCommandService._commit_versioned` | `e2a_cqrs_base.py` L582; `e2a/ports.py` `put_if_version` L111 |
+| G-3, UC-4 | `BaseQueryService.fetch`; `BaseCacheStore.get_or_load` | `e2a_cqrs_base.py` L615; `e2a/ports.py` L174 |
+| UC-5 | `_synchronize_cache` | `e2a_cqrs_base.py` L606 |
+| G-4, INV-10 | `__resolve_deadline`; `Deadline` | `e2a_cqrs_base.py` L479; `e2a/core.py` L63 |
+| G-5, UC-7, INV-08 | `__settle_claim` UNKNOWN branch; `BaseReconciliationService` | `e2a_cqrs_base.py` L509; `e2a/ports.py` L609 |
+| UC-6 | `BaseGovernanceFramework.__trigger_dehydration`; `resume` | `e2a_cqrs_base.py` L191, L277 |
+| INV-06/07 | `execute` except branches; DLQ guard | `e2a_cqrs_base.py` L413–L449 |
+| G-6 | `BaseGovernanceFramework`, `BaseObservability` | `e2a_cqrs_base.py` L150, L83 |
+| T1 edge | `BaseValidationService.validate` | `e2a_cqrs_base.py` L233 |
+| Central config | `resolve_config` | `e2a/config.py` L315 |
+| Capacity gate | `validate_capacity` | `e2a/resilience.py` L317 |
+| Scheduled repair | `BaseOutboxSweeper`, `BaseDistributedLock` | `e2a/ports.py` L533, L433 |
