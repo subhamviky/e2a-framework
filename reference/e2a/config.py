@@ -44,10 +44,10 @@ def _to_bool(v):
 
 def strict_flag(key: str, value: Any) -> bool:
     """A yes-or-no setting that opens a gate (v1.28.0). A config or an argument can hold it as text, and the text
-    "false" counts as true in Python. An unknown word is an error that names the setting, never a guess."""
+    "false" counts as true in Python. An empty text is a no. An unknown word is an error that names the setting."""
     if isinstance(value, bool):
         return value
-    word = str(value).strip().lower()
+    word = str(value).strip().lower() or 'false'
     if word not in ('true', '1', 'yes', 'on', 'false', '0', 'no', 'off'):
         raise ValueError(f'{key} must be true or false, not {value!r}')
     return _to_bool(word)

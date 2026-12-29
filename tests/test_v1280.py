@@ -900,3 +900,27 @@ def test_e2a_092_the_environment_example_is_generated_from_the_registry():
     made = subprocess.run([sys.executable, '-c', 'from e2a import env_example; print(env_example(), end="")'],
                           capture_output=True, text=True, check=True).stdout
     assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == made
+
+
+def test_a_pipeline_decides_which_missing_evaluations_it_accepts():
+    from e2a.pipeline import NOT_CONFIGURED, BasePipeline
+
+    class Pipeline(BasePipeline):
+        asked = []
+        def _run_static_security_scans(self, config, **kwargs): return True
+        def _execute_test_suite(self, config, **kwargs): return True
+        def _verify_scaffold_contracts(self, config, **kwargs): return True
+        def _run_rag_eval(self, config, **kwargs): return NOT_CONFIGURED
+        def _compile_artifact(self, name, config, **kwargs): return True
+        def _run_dynamic_security_checks(self, config, **kwargs): return self.attacks
+        def _execute_deployment_rollout(self, strategy, config, **kwargs): return {}
+        def _allows_missing_evals(self, stages, config, **kwargs):
+            self.asked.append(stages)
+            return stages == ['ragas_gate']
+
+    pipeline = Pipeline()
+    for pipeline.attacks, status in ((True, 'SUCCESS'), (NOT_CONFIGURED, 'INCOMPLETE')):
+        assert pipeline.run_pipeline({})['status'] == status
+    assert pipeline.asked == [['ragas_gate'], ['ragas_gate', 'dynamic_security']]     # an override is asked once a run
+    assert pipeline.run_pipeline({'release_gate_allow_missing_evals': 'ture'})['status'] == 'FAILED'
+    assert pipeline.run_pipeline({'release_gate_allow_missing_evals': ''})['status'] == 'INCOMPLETE'

@@ -77,8 +77,7 @@ class BasePipeline(ABC, _PropagationMixin):
         failed_keys = failed_keys if failed_keys is not None else []
         report = {'correlation_id': correlation_id, 'stages': {}, 'status': 'IN_PROGRESS'}
         try:
-            name = 'release_gate_allow_missing_evals'
-            allow_missing = strict_flag(name, resolve_config(name, config, kwargs))
+            BasePipeline._allows_missing_evals(self, [], config, **kwargs)      # an unknown word fails here, not at the end
             # v1.6.1 (P24): a built-in secret scan before the project's own scans, and the
             # deployment's bindings verified before anything is built
             leaks = self._scan_for_secrets(config, **kwargs)
@@ -147,7 +146,7 @@ class BasePipeline(ABC, _PropagationMixin):
             else:
                 self._log(message_log, correlation_id, 'INFO', 'dynamic_security_passed')
             report['stages']['dynamic_security'] = NOT_CONFIGURED if security == NOT_CONFIGURED else 'PASSED'
-            if unchecked and not allow_missing:
+            if unchecked and not self._allows_missing_evals(unchecked, config, **kwargs):
                 # v1.23.0 (E2A-015): nothing failed, but nothing was measured either: not a release
                 report['status'] = 'INCOMPLETE'
                 report['error'] = self._incomplete_reason(unchecked)
@@ -173,6 +172,12 @@ class BasePipeline(ABC, _PropagationMixin):
         """Hook (v1.25.0): the cases of the last _run_rag_eval that must pass and did not, one text each.
         Any entry fails the gate, whatever the average score is. Default: none."""
         return []
+
+    def _allows_missing_evals(self, stages: List[str], config: Dict[str, Any], **kwargs) -> bool:
+        """Hook (v1.28.0): may this run be released although these stages have no cases? Default: the setting
+        release_gate_allow_missing_evals, read strictly."""
+        name = 'release_gate_allow_missing_evals'
+        return strict_flag(name, resolve_config(name, config, kwargs))
 
     def _incomplete_reason(self, stages: List[str]) -> str:
         """Hook (v1.23.0): report['error'] of an INCOMPLETE run; stages: those without any cases."""

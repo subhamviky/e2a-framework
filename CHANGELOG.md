@@ -25,7 +25,7 @@ All notable changes to the E2A framework documents and reference code.
 
 **Release gate, build pipeline and test store**
 
-- **The text `"false"` does not open the release gate. Behaviour change.** `release_gate_allow_missing_evals` as text (`"false"`, `"no"`, `"0"`) counted as true. Now it means what it says, and an unknown word fails the run with an error that names the setting.
+- **The text `"false"` does not open the release gate. Behaviour change.** `release_gate_allow_missing_evals` as text (`"false"`, `"no"`, `"0"`) counted as true. Now it means what it says, and an unknown word fails the run with an error that names the setting. A pipeline can decide this for each stage with the new hook `_allows_missing_evals()`.
 
 - **A refused claim is not retryable (E2A-094). Behaviour change.** `REJECTED_CONFLICT`, `FAILED_FINAL` and `RECOVERY_REQUIRED` now say `retryable: False`: the same request gets the same answer again, after `RECOVERY_REQUIRED` until somebody settles the claim. The project's claim is still released when the clean-up leaves files.
 - **New: `files_may_remain` (E2A-099).** The result of a failed build and the dead-letter entry of its clean-up name what the build wrote and no hook deleted. The default clean-up deletes nothing.
