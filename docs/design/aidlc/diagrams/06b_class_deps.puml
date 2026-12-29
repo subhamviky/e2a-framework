@@ -1,5 +1,6 @@
 @startuml
 !include ../../common/style.puml
+set separator none
 title Dependencies — everything reached through config or direct entry points
 hide members
 left to right direction

@@ -19,6 +19,7 @@ abstract class BasePipeline <<CI/CD · per commit>> {
   +required_artifact_matrix : List[str]
   +run_pipeline(config, correlation_id, message_log, failed_keys, **kw) : dict
   #_validate_capacity_budget(config, **kw) : List[str]
+  #_failed_critical_cases() / _allows_missing_evals(stages, config, **kw)
   #{abstract} _run_static_security_scans / _execute_test_suite
   #_verify_scaffold_contracts / _scan_for_secrets
   #{abstract} _run_rag_eval

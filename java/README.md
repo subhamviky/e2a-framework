@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.28.0`).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.28.0`; some tags in between kept an older number, see [ADR 0011](../docs/engineering/adr/0011-e2a-java-is-versioned-equal-e2a-tag.md)).
 
 | Module | What it gives you |
 |---|---|

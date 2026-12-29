@@ -42,11 +42,14 @@ Clients are created on first use, so a profile binds and verifies without creden
 | Google Pub/Sub (since 1.7.0) | `e2a-adapters[gcp]` | `PubSubBroker`: topics and subscriptions, a `<subscription>-dlq` topic and subscription |
 | Azure Service Bus (since 1.7.0) | `e2a-adapters[azure]` | `ServiceBusBroker`: queues, topic subscriptions, the native dead-letter subqueue |
 | Secret stores (since 1.7.0) | per cloud | `SecretsManagerCredentialProvider`, `SecretManagerCredentialProvider`, `KeyVaultCredentialProvider`: tool auth headers from `secret_headers` |
+| Pub/Sub push (since 1.10.0) | `e2a-adapters[gcp]` | `PubSubPushDelivery`: one Pub/Sub push request as a broker, for a service that scales to zero |
 | Lambda SQS batches (since 1.7.2) | `e2a-adapters[aws]` | `SQSLambdaBatch`: one Lambda-pushed SQS batch as a broker; `batch_item_failures()` is the Lambda response |
 | Outbox stores (since 1.7.1) | per cloud | `DynamoDBOutboxStore` (`transact_item` for your TransactWriteItems), `FirestoreOutboxStore` (`add(..., transaction=)`), `CosmosOutboxStore` (`batch_operation` for your transactional batch, in the business document's partition) |
 | A row and its events in one commit (since 1.7.3) | per cloud | `DynamoDBTransactionalStore`, `FirestoreTransactionalStore`, `CosmosTransactionalStore`: `put_if_version(key, value, version, outbox=[records])` writes the row and the outbox records in one TransactWriteItems, WriteBatch or transactional batch; `from_config` builds the matching outbox store |
 | Verified claims at ingress (since 1.7.4) | – | `e2a_adapters.ingress.verified_claims(source, event=, headers=)`: `aws_http_api` (the JWT authorizer's claims in the Lambda event), `gcp_api_gateway` (`X-Apigateway-Api-Userinfo`), `azure_container_apps` (`X-MS-CLIENT-PRINCIPAL`, mapped claim names aliased back to `tid`, `oid`, `roles`); each cloud profile sets `identity_source` |
-| Identity presets (since 1.7.0) | – | `e2a_adapters.identity.PRESETS`: the claim maps of Cognito, Entra ID and Identity Platform |
+| Identity presets (since 1.7.0) | – | `e2a_adapters.identity.PRESETS`: the claim maps of Cognito, Entra ID and Identity Platform; `google_id_token` for Cloud Run since 1.11.0 |
+| Outbound workload identity (since 1.8.0) | – | `e2a_adapters.workload`: the service's own token for Google Cloud, AWS and Azure, sent to the targets that you allow |
+| Conversations (since 1.13.0) | `e2a-adapters[gcp]` | `FirestoreConversationStore`, see [below](#firestore-conversation-history) |
 
 Firestore and Cosmos DB share one implementation of the ports, `e2a_adapters.cas`. It works over any document store that can create-if-absent and replace-if-unchanged (an update time, an ETag), and each database supplies only a small `CasBackend`. PostgreSQL would be a third backend.
 
@@ -176,8 +179,11 @@ store = CosmosIdempotencyStore(container)
 
 ## Tests
 
+From the repository root, the core first (there is no package registry):
+
 ```bash
-pip install -e ".[aws,gcp,azure,test]" && pytest -q -rs tests
+pip install . && pip install "./adapters[aws,gcp,azure,test]"
+python -m pytest -q -rs adapters/tests
 ```
 
 | Backend | Where the tests run | Variable that enables them |
@@ -186,9 +192,12 @@ pip install -e ".[aws,gcp,azure,test]" && pytest -q -rs tests
 | DynamoDB | moto, always, without the concurrent races (moto is not atomic under threads) | — |
 | DynamoDB, whole kit | DynamoDB Local: `docker run -p 8000:8000 amazon/dynamodb-local` | `DYNAMODB_LOCAL_ENDPOINT=http://127.0.0.1:8000` |
 | Firestore | `docker run -p 8085:8085 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators gcloud emulators firestore start --host-port=0.0.0.0:8085` | `FIRESTORE_EMULATOR_HOST=127.0.0.1:8085` |
-| Cosmos DB | `docker run -p 8081:8081 mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview` | `COSMOS_EMULATOR_ENDPOINT=http://127.0.0.1:8081` |
+| Cosmos DB | `docker run -p 8081:8081 mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:db53613dae19d0a3d5ad50688d14aa6e957af082dafea56b52e1bd3a6b3f1406` (pinned: a later `vnext-preview` fails the race tests) | `COSMOS_EMULATOR_ENDPOINT=http://127.0.0.1:8081` |
+| SQS / SNS | moto, always | — |
+| Pub/Sub | `docker run -p 8086:8086 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators gcloud beta emulators pubsub start --host-port=0.0.0.0:8086 --project=demo-e2a-adapters` | `PUBSUB_EMULATOR_HOST=127.0.0.1:8086` |
+| Service Bus | the emulator and its database, as in [`ci.yml`](../.github/workflows/ci.yml) | `SERVICEBUS_CONNECTION_STRING` |
 
-CI starts all three emulators.
+CI starts all five emulators.
 
 ## Firestore conversation history
 

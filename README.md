@@ -119,7 +119,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.28.0` is `1.28.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-identity`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.28.0` is `1.28.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -292,7 +292,7 @@ This repository uses careful evidence language throughout. Architectural feasibi
 
 ### Concurrency evolution
 
-E2A owns concurrency by invariant rather than through a global manager: atomic idempotency claims for duplicates, conditional commits for competing writers, leases with fencing for scheduled repair, bounded admission and quota for capacity, and deadlines for cancellation. The guarantee is effectively-once material effects under at-least-once delivery, not exactly-once. These mechanisms are implemented in the reference scaffold (`reference/`) and covered by smoke tests against in-memory test doubles; they have not been validated against live provider services or production load. See [`docs/IMPLEMENTATION_PLAYBOOK.md`](docs/IMPLEMENTATION_PLAYBOOK.md) §2.19 and the reference tests for detail.
+E2A owns concurrency by invariant rather than through a global manager: atomic idempotency claims for duplicates, conditional commits for competing writers, leases with fencing for scheduled repair, bounded admission and quota for capacity, and deadlines for cancellation. The guarantee is effectively-once material effects under at-least-once delivery, not exactly-once. These mechanisms are implemented in the reference scaffold (`reference/`) and covered by smoke tests against in-memory test doubles; the cloud adapters pass the same port contract on emulators in CI. They have not been validated under production load. See [`docs/IMPLEMENTATION_PLAYBOOK.md`](docs/IMPLEMENTATION_PLAYBOOK.md) §2.19 and the reference tests for detail.
 
 ---
 
@@ -897,7 +897,7 @@ All trademarks, service marks, and logos referenced in architecture examples are
 <!-- design-docs:begin -->
 ## Design documents
 
-Each design document is Markdown here, with a PDF copy to view or download where one exists.
+Each design document is Markdown here, with a PDF copy built from it. [How the PDFs are built](docs/design/README.md#build-the-diagrams-and-pdfs).
 
 | Document | Read | PDF |
 |---|---|---|
@@ -905,7 +905,7 @@ Each design document is Markdown here, with a PDF copy to view or download where
 | Deterministic CQRS profile | [Markdown](docs/design/cqrs/E2A_CQRS_DESIGN.md) | [View](docs/design/cqrs/E2A_CQRS_Design_Document.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/design/cqrs/E2A_CQRS_Design_Document.pdf) |
 | AI-DLC profile (AI-assisted SDLC) | [Markdown](docs/design/aidlc/E2A_AIDLC_DESIGN.md) | [View](docs/design/aidlc/E2A_AIDLC_Design_Document.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/design/aidlc/E2A_AIDLC_Design_Document.pdf) |
 | Framework family system design | [Markdown](docs/design/system/E2A_FAMILY_SYSTEM_DESIGN.md) | [View](docs/design/system/E2A_Family_System_Design_Document.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/design/system/E2A_Family_System_Design_Document.pdf) |
-| **Reference:** Master abstraction reference | — | [View](docs/E2A_Master_Abstraction_Reference.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/E2A_Master_Abstraction_Reference.pdf) |
+| **Reference:** Master abstraction reference (describes v1.2, [several statements no longer hold](docs/design/README.md#the-master-abstraction-reference)) | — | [View](docs/E2A_Master_Abstraction_Reference.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/E2A_Master_Abstraction_Reference.pdf) |
 | **Records:** Engineering records (ADRs, security, operations) | [Folder](docs/engineering/) | [View](docs/engineering/E2A_Framework_Engineering_Records.pdf) · [Download](https://github.com/subhamviky/e2a-framework/raw/main/docs/engineering/E2A_Framework_Engineering_Records.pdf) |
 
 Every design document across the portfolio, in one table: [design document index](https://github.com/subhamviky/subhamviky/blob/main/DESIGN_DOCUMENTS.md).

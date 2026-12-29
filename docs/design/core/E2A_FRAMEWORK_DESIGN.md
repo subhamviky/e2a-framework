@@ -35,7 +35,7 @@ The core design defines reusable agent runtime, model, tool, retrieval, governan
 ### High-level composition
 
 ```mermaid
-flowchart LR
+flowchart TD
   Caller[Finance investigation request] --> Policy[Trusted identity and capability policy]
   Policy --> Specialist[Concrete finance specialist]
   Specialist --> Tools[Bounded invoice tool / MCP gateway]
@@ -145,7 +145,7 @@ Where this document and the code disagree, the code is authoritative and Section
 | E2A Cloud Landing Zone (HLD/LLD) | Infrastructure view; Sections 5 and 11 here summarise it. |
 | E2A Deterministic CQRS Profile — Design Document | Replaces the Tier 2 workflow/agent layer with command/query services; imports the contracts in Section 8.6. |
 | E2A AI-DLC — Design Document | Pipeline profile that composes G2C and A2C; uses the same idempotency, lease and capacity contracts. |
-| E2A Master Abstraction Reference | Framework-wide taxonomy and naming rules. |
+| E2A Master Abstraction Reference (PDF) | Framework-wide taxonomy and naming rules. It describes v1.2; [several statements no longer hold](../README.md#the-master-abstraction-reference). |
 | `reference/smoke_test_*.py`, `tests/` | Executable evidence for Section 13. |
 | E2A v1.2 design notes 01–05 (o2c-platform-hub, `roadmap/design/`) | Rationale for the v1.2 contracts in Section 15: entry points, request context, agent lifecycle, governance stages, workflows and structure. |
 
@@ -443,7 +443,7 @@ Every `BaseToolService.execute()` result carries `physical_success: bool` and `o
 
 ### 6.5 Configuration
 
-All keys live in the `E2A_CONFIG` registry (154 keys in 24 groups at v1.19.0) and resolve through `resolve_config(key, config, kwargs, scope)` in the order kwargs › config › environment › default. `scope` selects per-class defaults (for example `max_latency` is 2.0 s by default, 5.0 s for `BaseToolService` and 1.0 s for `CQRS`). Projects add keys with `register_config_key()` at start-up; `unknown_config_keys()` guards typos; `config_reference_markdown()` and `env_example()` generate documentation and `.env.example` from the registry. The full generated reference is Appendix A.
+All keys live in the `E2A_CONFIG` registry (164 keys in 24 groups at v1.28.0) and resolve through `resolve_config(key, config, kwargs, scope)` in the order kwargs › config › environment › default. `scope` selects per-class defaults (for example `max_latency` is 2.0 s by default, 5.0 s for `BaseToolService` and 1.0 s for `CQRS`). Projects add keys with `register_config_key()` at start-up; `unknown_config_keys()` guards typos; `config_reference_markdown()` and `env_example()` generate documentation and `.env.example` from the registry. The full generated reference is Appendix A.
 
 Object references are also passed in `config`: `llm_service` (required for any agent that infers), `governance_engine`, `observability_engine`, `idempotency_store`, `cache_store`, `transactional_store`, `pipeline_state_store`.
 
@@ -974,7 +974,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `BasePipeline.run_pipeline` | entry | `(config, correlation_id, message_log, failed_keys, **kw) → dict` | Seven gates in order (Figure 33); first failure → `status FAILED`, never raised; report includes stages, `capacity_violations`, `rag_eval_score`, deployment metadata. |
+| `BasePipeline.run_pipeline` | entry | `(config, correlation_id, message_log, failed_keys, **kw) → dict` | Seven gates in order (Figure 33); first failure → `status FAILED`, never raised; evaluation or DAST without cases → `INCOMPLETE`, no rollout (v1.23.0); report includes stages, `capacity_violations`, `rag_eval_score`, deployment metadata. |
 | `_validate_capacity_budget` | default | `(config, **kw) → List[str]` | `validate_capacity()`; override to add rules. |
 | `_run_static_security_scans`, `_execute_test_suite`, `_verify_scaffold_contracts`, `_run_rag_eval`, `_compile_artifact`, `_run_dynamic_security_checks`, `_execute_deployment_rollout` | hook | — | SAST/secrets; tests; single-entry-point and no private-override check; RAGAS score; build and push one image; DAST; blue-green or canary. |
 | `BaseInfraProvisioner.provision_landing_zone` | entry | `(tenant_id, tenancy_model, availability_tier='STANDARD', config, correlation_id, **kw) → dict` | `POOL` or `SILO`; `STANDARD` / `HIGH` / `CRITICAL`. Seven steps (Figure 34) into a manifest; any failure → `status FAILED`, `error_trace`; never raises. |

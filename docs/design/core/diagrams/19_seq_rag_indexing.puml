@@ -18,9 +18,10 @@ loop each document (isolated)
     IX -> IX : chunk → embed\n(counts must match)
     IX -> IDX : _write_index()\nidempotent per chunk
   end
+  note over IX, IDX : with a change_number:\n_apply_change() writes or deletes;\nan older event is ignored
   IX -> IX : error → failed_keys\n+= doc_id; continue
 end
-IX --> CDC : {indexed, deleted,\nfailed_keys}
+IX --> CDC : {indexed, deleted,\nfailed_keys, ignored_keys}
 == read side (request path) ==
 AG -> RAG : retrieve(query, config, tenant_id)
 RAG -> RAG : embed query\n(same model)

@@ -36,6 +36,7 @@ abstract class BaseMCPServer <<Integration tier · server>> {
   +serve(request, config=None, **kw) : dict
   +serve_async(request, config=None, **kw) «async»
   +wrap_api_as_tool(handler, tool_name, description,\n  input_schema, config, **kw)
+  +export_tool_manifest(config, fmt='mcp', **kw) : dict
   #_list_tools(config, **kw) : List[dict]
   #_call_tool(tool_name, arguments, config, tenant_id, **kw) «async»
   -__dispatch_jsonrpc(request, config, **kw)

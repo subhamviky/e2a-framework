@@ -8,6 +8,7 @@ class ResiliencePolicy <<composition>> {
   +bulkhead : Bulkhead | None
   +stats : dict
   +call(fn, *, deadline, max_retries=0,\n  idempotent=False, retryable=None) «async»
+  +settle(error=None, counts_for_circuit=None)
   -__attempts(...) «async»
 }
 class RetryBudget {
@@ -18,6 +19,7 @@ class RetryBudget {
 class CircuitBreaker {
   +state : closed | open | half_open
   +allow() : bool
+  +release()
   +record_success()
   +record_failure()
 }

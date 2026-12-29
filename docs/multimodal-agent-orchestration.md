@@ -128,7 +128,7 @@ Audio and document input go through a composed `ModalityPreprocessor` (transcrip
 - **Fallback** — no infrastructure of its own; runs in-process, in whichever tier the workflow was already executing in.
 - **Capacity placement** — preprocessing runs on its own worker pool in the Tier 2 subnet, scaled independently of the inference gateway; the shared `BaseLLMAgentService` (Tier 2b) is the single place model concurrency and quota are enforced, whichever peer calls it; each tool dependency has its own bulkhead and circuit at the Integration Tier boundary.
 
-Full detail: `docs/e2a-framework-cloud-landing-zone.md`, Sections 3.1.4 and 8.3.
+Full detail: [Cloud Landing Zone](CLOUD_LANDING_ZONE.md), Sections 3.1.4 and 8.3.
 
 ## New config keys
 
