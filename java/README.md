@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.24.0`).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.25.0`, at E2A's tag `v1.28.0`).
 
 | Module | What it gives you |
 |---|---|
@@ -75,7 +75,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.24.0
+    ref: v1.28.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -84,7 +84,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.24.0</version>
+    <version>1.25.0</version>
 </dependency>
 ```
 

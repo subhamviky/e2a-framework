@@ -422,16 +422,16 @@ Fixed on the current branches: the missing `a2c_concurrency` module; `DeveloperP
 
 ### 15.1 The family today
 
-Table 10 is the state at v1.2. **Table 11 — The releases that belong together (28 December 2026)**
+Table 10 is the state at v1.2. **Table 11 — The releases that belong together (29 December 2026)**
 
 | Package | Version | Pins |
 |---|---|---|
-| E2A core, with the CQRS and AI-DLC profiles | `v1.27.0` | — |
-| Adapters | `1.17.0`, in the core tag `v1.27.0` | — |
-| e2a-java | `1.24.0`, in the core tag `v1.27.0` | — |
-| Orchestration (optional) | `v0.6.0` | core `v1.27.0` |
-| Managed providers (optional) | `v0.6.1` | core `v1.27.0`, adapters `1.17.0` |
-| A2C, with P0 and G2C | `v1.20.1` | core `v1.27.0` |
+| E2A core, with the CQRS and AI-DLC profiles | `v1.28.0` | — |
+| Adapters | `1.17.0`, in the core tag `v1.28.0` | — |
+| e2a-java | `1.25.0`, in the core tag `v1.28.0` | — |
+| Orchestration (optional) | `v0.6.1` | core `v1.28.0` |
+| Managed providers (optional) | `v0.7.0` | core `v1.28.0`, adapters `1.17.0` |
+| A2C, with P0 and G2C | `v1.21.0` | core `v1.28.0` |
 
 The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier combinations.
 
@@ -442,6 +442,7 @@ The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier com
 | A model step cannot choose what an approved step posts (`MODEL_AFTER_APPROVAL`) | E2A core | G2C refuses to generate such an agent; the applications propose in one step and post in the next |
 | A chat turn is reserved in the `ConversationStore` before any model call, and stored whole (`run_turn()`) | E2A core | `converse()` of orchestration; an interactive A2C session |
 | An approval can end (`approval_ttl_seconds`), and a decision can carry a reason | E2A core | Every checkpoint store: `decide()` accepts `decision_reason` |
+| The user's own token reaches a gateway tool through `gateway_user()`, and only a tool that declares `sends_user_token = True` (v1.28.0) | E2A core | The gateway tools of managed providers with `require_user`; the application opens the block |
 
 These three are in Python. e2a-java has no conversation store and no `resume()`, and does not refuse a model step in an agent that posts after an approval, so keep the model out of that agent.
 
