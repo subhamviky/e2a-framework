@@ -77,7 +77,8 @@ class BasePipeline(ABC, _PropagationMixin):
         failed_keys = failed_keys if failed_keys is not None else []
         report = {'correlation_id': correlation_id, 'stages': {}, 'status': 'IN_PROGRESS'}
         try:
-            BasePipeline._allows_missing_evals(self, [], config, **kwargs)      # an unknown word fails here, not at the end
+            name = 'release_gate_allow_missing_evals'
+            strict_flag(name, resolve_config(name, config, kwargs))      # an unknown word fails here, not at the end
             # v1.6.1 (P24): a built-in secret scan before the project's own scans, and the
             # deployment's bindings verified before anything is built
             leaks = self._scan_for_secrets(config, **kwargs)
