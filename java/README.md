@@ -25,7 +25,7 @@ accepted evaluation and before the deadline. `run` never throws on a hook error:
 compiler enforces what `e2a.conformance` checks in Python (R1, R2).
 
 An agent with a model step implements `evaluateOutput` and `fallback`. If one of them is missing, the run
-ends with an error that names it, before the model is called (v1.26.0).
+ends with an error that names it, before the model is called (v1.28.0).
 
 ## One posting per request
 
@@ -53,9 +53,11 @@ workflow.execute(request, approved, config);
 
 Build the `Approval` from the decision your service has stored for this request, never from the request body. Put a step that needs an approval before the first posting: there is no `resume()` yet, so a pause after a posting ends in `RECOVERY_REQUIRED`.
 
+The step that posts after an approval must not call a model: `buildMessages` returns `null`. Otherwise the model chooses what is posted after the decision. Python refuses such a step since v1.26.0; this library does not yet.
+
 **The tool policy (v1.24.0).** Where `Governance` has a tool policy, it has to name every agent that uses a tool, by the exact `name()` of the agent. An agent that it does not name gets no tool. An empty policy limits nobody.
 
-**The firewall (v1.26.0).** `FirewallStage` searches every text of the state for its patterns, nested ones too: an email body, a line of an order, a record. The maximum length still applies only to `fields`. If a field may contain such a sentence on purpose, for example a policy text of your own, trust it by name; a dot goes one level down:
+**The firewall (v1.28.0).** `FirewallStage` searches every text of the state for its patterns, nested ones too: an email body, a line of an order, a record. The maximum length still applies only to `fields`. If a field may contain such a sentence on purpose, for example a policy text of your own, trust it by name; a dot goes one level down:
 
 ```java
 new FirewallStage(patterns, 4000, List.of("text"), List.of("policy_text", "mail.signature"));

@@ -297,7 +297,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `dev_request`, `sdlc_result` | A2C input and returned `DevRequest` (with `critic_report`, `errors`). |
 | `pipeline_report` | `BasePipeline` report from Phase C. |
 | `message_log`, `failed_keys`, `errors` | Telemetry, failure keys, error messages. |
-| `retryable` | v1.9.1, on every failure (since v1.23.0 also `False` when G2C or P0 answers `critic_threshold_not_met`, `failed_final`, `conflict` or `recovery_required`): whether resending the same request can pass (`e2a.is_retryable`). `False` for an invalid request (`REJECTED_INVALID`), a claim that refuses the request (`REJECTED_CONFLICT`, `FAILED_FINAL`, `RECOVERY_REQUIRED`; v1.26.0), a policy error or refusal that says it is final, and an invalid value, type or permission (a Phase C failure is one). |
+| `retryable` | v1.9.1, on every failure (since v1.23.0 also `False` when G2C or P0 answers `critic_threshold_not_met`, `failed_final`, `conflict` or `recovery_required`): whether resending the same request can pass (`e2a.is_retryable`). `False` for an invalid request (`REJECTED_INVALID`), a claim that refuses the request (`REJECTED_CONFLICT`, `FAILED_FINAL`, `RECOVERY_REQUIRED`; v1.28.0), a policy error or refusal that says it is final, and an invalid value, type or permission (a Phase C failure is one). |
 | `failure` | v1.9.1, when an exception ended the build: `{error, retryable}` (the exception's type). |
 | `build_key`, `generator_key` (alias), `correlation_id`, `trace_id`, `latency_ms` | Identity and timing (`trace_id` = `correlation_id`). |
 
@@ -321,8 +321,8 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `FAILED_A2C` | Phase B requested but impossible (no `dev_request`), invalid, or returned errors | False | Delete A2C artifacts, revert branch, release reference |
 | `SKIPPED_IDEMPOTENT` | Claim `REPLAY` | True | none |
 | `SKIPPED_IN_PROGRESS` | Claim `IN_PROGRESS` | False | none |
-| `REJECTED_CONFLICT` | Claim `CONFLICT` | False (`retryable: false`, v1.26.0) | none |
-| `RECOVERY_REQUIRED`, `FAILED_FINAL` | Claim outcomes | False (`retryable: false`, v1.26.0; for `RECOVERY_REQUIRED` until somebody settles the claim) | none |
+| `REJECTED_CONFLICT` | Claim `CONFLICT` | False (`retryable: false`, v1.28.0) | none |
+| `RECOVERY_REQUIRED`, `FAILED_FINAL` | Claim outcomes | False (`retryable: false`, v1.28.0; for `RECOVERY_REQUIRED` until somebody settles the claim) | none |
 | `REJECTED_INVALID` | A requested phase cannot run; checked before the claim | False | none |
 | `REJECTED_OVERLOAD` | Admission timeout | False | none |
 

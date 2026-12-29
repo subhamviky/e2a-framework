@@ -546,7 +546,7 @@ class AIDLCPipelineOrchestrator:
         return None
 
     def __scan_paths(self, generator_result, config) -> List[str]:
-        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
         build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
         Without a reported file the scan is left to the project's _run_static_security_scans()."""
         if not resolve_config('secret_scan_paths', config):

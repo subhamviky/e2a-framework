@@ -523,7 +523,7 @@ class AIDLCPipelineOrchestrator:
         return None
 
     def __scan_paths(self, generator_result, config) -> List[str]:
-        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
         build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
         Without a reported file the scan is left to the project's _run_static_security_scans()."""
         if not resolve_config('secret_scan_paths', config):
@@ -615,9 +615,9 @@ Before the claim, `__request_problem()` rejects a malformed request (including `
 | (pre-check fails) | `REJECTED_INVALID` | `False` | The request is malformed or asks for A2C without an inherited generator; nothing was claimed or run |
 | `REPLAY` | `SKIPPED_IDEMPOTENT` | `True` | An identical build already completed; nothing is rebuilt |
 | `IN_PROGRESS` | `SKIPPED_IN_PROGRESS` | `False` | Another caller is building it right now; poll or retry later |
-| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request (`retryable: false`, v1.26.0) |
+| `CONFLICT` | `REJECTED_CONFLICT` | `False` | Same `build_key`, different request body — change the key or the request (`retryable: false`, v1.28.0) |
 | `RECOVERY_REQUIRED` | `RECOVERY_REQUIRED` | `False` | A prior owner's lease expired or its outcome is unknown; the reconciler decides, never a blind rebuild |
-| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record (`retryable: false`, v1.26.0) |
+| `FAILED_FINAL` | `FAILED_FINAL` | `False` | A deterministic failure is on record (`retryable: false`, v1.28.0) |
 
 The claim is settled in the `finally` block **after** compensation: `complete()` on success, `fail(retryable=True)` otherwise. The key is therefore never claimable while its half-built artifacts are still being cleaned up. A failed build is retryable under the same key, and the retry starts from a clean slate once you implement the deletions (Section 7): the default clean-up deletes nothing, and the claim is released all the same. Duplicate outcomes never populate `failed_keys`, so they are neither compensated nor dead-lettered.
 
@@ -639,7 +639,7 @@ Every model call a phase makes goes through `config['llm_service']` (`BaseLLMAge
 
 ## 6. AIDLCStaticPipeline — Phase C's BasePipeline Subclass
 
-Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy. The built-in secret scan of `run_pipeline()` reads the files that Phase A reports for this build (`project_root`, `generated_files`, `abstract_class_path`), and not `src` of the folder that the service runs in (v1.26.0). `secret_scan_paths: []` still turns it off.
+Resolves the design gap flagged in Section 1. `AIDLCStaticPipeline` extends `BasePipeline` and overrides only its seven protected stage hooks — never `run_pipeline()` itself, which stays `BasePipeline`'s one untouched public method. Three hooks must do real work (static security scan, test suite, scaffold-contract check). Since v1.23.0 they have no default: your subclass implements them, and `execute_pipeline()` refuses a build (`REJECTED_INVALID`) when `config['static_pipeline']` is missing or lacks one of them; four are intentional no-ops, because this profile's own Tier 2 compute never performs a live deploy. The built-in secret scan of `run_pipeline()` reads the files that Phase A reports for this build (`project_root`, `generated_files`, `abstract_class_path`), and not `src` of the folder that the service runs in (v1.28.0). `secret_scan_paths: []` still turns it off.
 
 ```python
 class AIDLCStaticPipeline(BasePipeline):
@@ -1525,7 +1525,7 @@ class AIDLCPipelineOrchestrator:
         return None
 
     def __scan_paths(self, generator_result, config) -> List[str]:
-        """v1.26.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
         build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
         Without a reported file the scan is left to the project's _run_static_security_scans()."""
         if not resolve_config('secret_scan_paths', config):

@@ -522,7 +522,7 @@ An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [t
 | `BaseObservability` | Abstract | Enrich, derive metrics, ship logs/metrics/traces. |
 | `BaseValidationService`, `ValidationResult` | Abstract / value | T1 validation and ABAC entitlement. |
 | `OrderOpsValidationService` | Reference | Example validator registry. |
-| `BasePromptRegistry`, `BaseMemoryManager`, `BaseSchemaTransformer` | Interface | Prompt store, history pruning, payload upcasting. |
+| `BasePromptRegistry`, `BaseMemoryManager`, `BaseSchemaTransformer` | Interface | Prompt store, history pruning, payload upcasting. `SlidingWindowMemory` (v1.27.0) implements the pruning. |
 | `BaseWebhookDispatcher` | Abstract | Signed outbound notifications. |
 | **Concurrency and resilience** | | |
 | `Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `LeaseHandle`, `PhysicalOutcome` | Value | Shared concurrency vocabulary. |
@@ -650,9 +650,9 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `Route` | value | `(name, by, agents, default=None, when=None, stop_if=None, material=False)` | One agent chosen by `state[by]`; no match and no default → `ValueError`. |
 | `Steps` | value | `(*steps)` | Ordered, unique names; `claim_at` = the first material step (else 0). No loops, parallel branches or graphs. |
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
-| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. |
+| `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. Since v1.27.0 `approval_ttl_seconds` ends a wait (`APPROVAL_EXPIRED`), and `decision["reason"]` is stored with the decision. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
-| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. |
+| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. Since v1.26.0 an approved agent that calls a model and has `_act` is refused (`MODEL_AFTER_APPROVAL`), see §9.3. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
 
 ### 8.2 BaseAgent
@@ -728,8 +728,8 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `process_inference_stream` | entry (async gen) | same signature plus `include_result=False` → `AsyncGenerator[str]`, with the option one result dict at the end (v1.25.0) | Same admission; permit held for the stream; retried by the unary rules until the first piece is shown, never after; yields DLP-screened chunks; the deadline bounds the wait for each piece; the circuit breaker counts the end of the stream, and gives a half-open trial back at the first piece; failure recorded then re-raised; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
 | `drain` | public (async) | `(timeout=None, config=None) → bool` | Flip readiness, reject new work, wait ≤ `drain_timeout_seconds` for in-flight. |
 | `ready`, `inflight` | property | `→ bool`, `→ int` | Readiness signal; current permit holders. |
-| `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. |
-| `_manage_context_budget` | default | `(messages, budget, reasoning_budget, config, **kw) → list` | Pinned (system / priority 0) + active (last turn, priority 1) must fit, else `NFRViolationError`; then newest history first; order preserved. |
+| `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. Since v1.26.0 the name and arguments of tool calls count too. |
+| `_manage_context_budget` | default | `(messages, budget, reasoning_budget, config, **kw) → list` | Pinned (system / priority 0) + active (last turn, priority 1) must fit, else `NFRViolationError`; then newest history first; order preserved. Since v1.26.0 an assistant message with tool calls and its results are kept or dropped together. |
 | `_apply_kv_caching` | default | `(messages, tenant_id, config, **kw) → str \| None` | Pinned prefix ≥ `min_cache_threshold` → `kvcache/{tenant}/{sha256[:32]}`. |
 | `_compile_tool_schemas` | default | `(tools, config, **kw) → list` | Canonical `{name, description, parameters}`; name required. |
 | `_check_semantic_cache` / `_store_semantic_cache` | default (async) | `(messages, …, tenant_id, **kw)` | Hooks; default no cache. |
@@ -827,7 +827,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `_call_tool` | default (async) | `(tool_name, arguments, config, tenant_id, **kw) → dict` | Delegate to `handler.execute()`; MCP content shape; unknown tool → `isError`. |
 | `__dispatch_jsonrpc` | template | `(request, config, **kw)` | Envelope handling. |
 
-**v1.2.** A tool declares `material = True` for an effect (reached only through `io_modify`). `BaseToolService._get_endpoint` is the protected hook; `get_endpoint` stays as a deprecated alias, and a v1.1 subclass that overrides it keeps precedence with one `DeprecationWarning` (conformance rule D1). `execute(…, ctx=…)` takes the tenant and the deadline from the context. A tool that sends the user's own token declares `sends_user_token = True`; `io_read` and `io_modify` then pass it the token of `with gateway_user(token, tenant_id=…)` as `gateway_token` (v1.26.0). The token is in no state, setting, log, span, checkpoint or claim. `BaseMCPServer.serve_async` exposes the same JSON-RPC surface to async hosts.
+**v1.2.** A tool declares `material = True` for an effect (reached only through `io_modify`). `BaseToolService._get_endpoint` is the protected hook; `get_endpoint` stays as a deprecated alias, and a v1.1 subclass that overrides it keeps precedence with one `DeprecationWarning` (conformance rule D1). `execute(…, ctx=…)` takes the tenant and the deadline from the context. A tool that sends the user's own token declares `sends_user_token = True`; `io_read` and `io_modify` then pass it the token of `with gateway_user(token, tenant_id=…)` as `gateway_token` (v1.28.0). The token is in no state, setting, log, span, checkpoint or claim. `BaseMCPServer.serve_async` exposes the same JSON-RPC surface to async hosts.
 
 ### 8.7 BaseGovernanceFramework
 
@@ -862,7 +862,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `TokenBudgetStage()` — reads `ctx.setting('max_token_budget')` | screen | `TokenBudgetRefusal` (`ValueError`) |
 | `SandboxStage()` | screen | `SandboxRefusal` (`PermissionError`) |
 | `FirewallStage(injection_patterns, redactions, fields, max_chars, trusted_fields)`: injection patterns in every text of the state, nested too, except `trusted_fields` (v1.24.0); masking and length only in `fields` (default `query`) | screen | `FirewallRefusal` (`PermissionError`) |
-| `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.26.0); one call per different text; masking only in `guardrail_fields` (default `query`) | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
+| `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.28.0); one call per different text; masking only in `guardrail_fields` (default `query`) | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
 | `ApprovalStage(required=…)` | decide | `ApprovalRequired` (a `DehydrationInterrupt`): the step pauses |
 | `RedactionStage(redactions, fields)` | egress | — (masks the response) |
 
@@ -900,7 +900,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | Class | Method | Contract |
 |---|---|---|
 | `BasePromptRegistry` | `get_prompt(prompt_id, version='latest', tenant_id=None, config=None, **kw)` | Returns an object with `render(**variables) → str`; prompts change by GitOps without a rebuild. |
-| `BaseMemoryManager` | `prune(message_history, max_tokens, config=None, **kw) → list` | Strategy is subclass-owned; composed into `_build_messages()`; agentic profile only. |
+| `BaseMemoryManager` | `prune(message_history, max_tokens, config=None, **kw) → list` | Strategy is subclass-owned; composed into `_build_messages()`; agentic profile only. Since v1.27.0 `SlidingWindowMemory` keeps the newest `memory_window_turns` turns whole. |
 | `BaseSchemaTransformer` | `upcast(payload, from_version, to_version, config=None, **kw) → dict` | Structural version transform at deserialisation. |
 | `BaseWebhookDispatcher` | `dispatch(webhook_url, payload, config=None, correlation_id=None, **kw) → dict` | Sign once, try `_deliver()` up to `max_retries`; returns `DELIVERED` / `FAILED` with attempt count. Hooks: `_sign_payload()`, `_deliver()`. |
 
@@ -1004,7 +1004,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 
 ### 8.17 Test doubles
 
-`InMemoryIdempotencyStore` implements the full claim state machine per `(tenant, key)` with a lock standing in for the conditional write, plus `state_of()` for tests. `InMemoryTransactionalStore` keeps versioned rows per table (`table_or_collection_name`, v1.26.0) and rejects stale fencing tokens. `InMemoryCacheStore` is a dict. `InMemoryLease` issues owner tokens and strictly increasing fencing tokens with expiry on an injectable clock.
+`InMemoryIdempotencyStore` implements the full claim state machine per `(tenant, key)` with a lock standing in for the conditional write, plus `state_of()` for tests. `InMemoryTransactionalStore` keeps versioned rows per table (`table_or_collection_name`, v1.28.0) and rejects stale fencing tokens. `InMemoryCacheStore` is a dict. `InMemoryLease` issues owner tokens and strictly increasing fencing tokens with expiry on an injectable clock.
 
 ### 8.18 Conformance kit (v1.2)
 
@@ -1017,6 +1017,7 @@ Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retry
 | R1 | error | A subclass overrides a framework-owned public method or a framework-private (`__`) method. |
 | R2 | warning (error with `--strict`; the default from v1.3) | Code outside a class calls that class's protected hook. |
 | R3 | info | An extra public method: allowed if it is a capability (its own caller or trigger, its own guarantees). Framework data attributes (`stages`, `tool_policy`) are not findings. |
+| R4 | info | A step with `material=True` while no checked file names `ApprovalStage` (v1.27.0). |
 | D1 | warning | A subclass overrides a public method that became a hook in v1.2 (`get_endpoint`). |
 
 `python -m e2a.conformance src/ [--strict] [--quiet]` exits 1 on an error. `AgentContract` is a pytest kit: `run()` never raises on a hook error; a model step below `min_confidence` falls back and commits nothing; nothing material after the deadline; the request tenant reaches the result. `BasePipeline._verify_scaffold_contracts` runs the rules over `conformance_paths` (findings in `self.conformance_findings`) and no longer requires one public method per class.
@@ -1064,6 +1065,45 @@ Ordering matters: messages are built before the governance gate (so the firewall
 ![Figure 22 — Declared steps, one claim, a pause and resume()](images/32_v12_workflow_steps.png)
 
 *Figure 22 — Declared steps, one claim, a pause and resume()*
+
+**What an approval covers (v1.26.0).** The approval stage runs before the model step, and `resume()` runs the paused step from its start. An agent that calls a model and then acts on the answer would therefore choose the amount after the decision. `BaseAgent.run()` refuses this before the model is called: `MODEL_AFTER_APPROVAL`, not retryable, nothing posted. Use two steps. The first lets the model propose and writes the proposal into the state. The second has no model step, needs the approval, and posts what the checkpoint shows. An agent whose `_act` takes nothing from the answer sets `act_uses_model_output = False`.
+
+**An approval ends (v1.27.0).** With `approval_ttl_seconds` the checkpoint gets `expires_at`. There is no timer. The first decision, or the first repeat of the request, after that moment stores `EXPIRED` as one conditional write and runs nothing. The code is `APPROVAL_EXPIRED`. A repeat then opens a new approval task. An effect that an earlier step committed stands, and its claim completes.
+
+### 9.3.1 A chat turn around a workflow (v1.27.0)
+
+`run_turn()` in `e2a.turns` connects a `ConversationStore` with a workflow. The decision record is [ADR 0015](../../engineering/adr/0015-a-chat-turn-is-reserved-and-stored-whole.md).
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant T as run_turn
+  participant S as ConversationStore
+  participant W as BaseWorkflow
+  C->>T: turn_id, question
+  T->>S: load
+  alt the turn has a result
+    T-->>C: REPEATED, nothing runs
+  else the turn is reserved
+    T-->>C: UNRESOLVED, nothing runs
+  else new turn
+    T->>S: append the reservation (compare and append)
+    T->>W: execute(history window, key of the turn)
+    W-->>T: answer, or a paused checkpoint
+    T->>S: append the whole turn, redacted
+    T-->>C: DONE
+  end
+```
+
+| Failure | What happens |
+|---|---|
+| Two requests for one conversation | One reserves; the other gets `ConversationConflict`. No model call for it. |
+| The work raises | The turn closes as `FAILED`. A new `turn_id` asks again. |
+| The process stops | The turn stays open (`UNRESOLVED`). The application checks the workflow and calls `abandon_turn()`. |
+| The store refuses the size or form of the dialogue | The answer is returned; the turn closes with its workflow reference and without its dialogue. |
+| The conversation expires during the work | The store raises `PermissionError`. The workflow's own claim and checkpoint are the record. |
+
+The history (`conversation_history` in the state) is not part of the request's fingerprint and is not copied into a checkpoint. So the retention and the access list of the conversation store hold for it.
 
 ### 9.4 Inference gateway
 
@@ -1362,8 +1402,8 @@ These were found by reading the reference against this design. O-1 to O-4 were r
 | O-4 | `BaseAgent.run()` raises the latency SLO after the response and any tool side effect. | A slow run whose tool committed is dead-lettered and settled retryable; a redelivery executes the side effect again (reproduced). | Record the breach without raising once `outcome == COMMITTED`, or settle by outcome before failures.  **Status:** Resolved in v1.1.2 (E-3): the breach is recorded in `state['slo_breached']`, not raised. |
 | O-5 | `LLMOnlyAgent.run()` has no governance gate, no `redact_response()` and no latency SLO. | Model-only requests bypass the semantic firewall and egress masking (the gateway's own sanitiser and DLP still apply). | Mirror the `BaseAgent.run()` governance wiring. |
 | O-6 | `_resolve_tool_call()` creates a new `MCPToolService()` per call on the MCP path. | Each MCP call gets a fresh, empty circuit and retry budget, defeating per-dependency resilience. | Use the cached `_get_tool_service(tool, transport='mcp')`. |
-| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. v1.22.0 requires the tenant; v1.23.0 removes the placeholder vector. v1.26.0 corrects the documents (E2A-092): `retrieve()` has no latency limit and writes no log entry of its own; the request deadline bounds the request. |
-| O-8 | `BaseToolService.execute()` does not apply `max_latency` (scoped 5.0 s). | Only per-attempt timeouts bound tool calls. | Apply the scoped SLO or document it as per-attempt only.  **Status:** Documented (v1.26.0, E2A-092): `timeout` bounds one attempt, the request deadline the whole call. |
+| O-7 | `BaseRAGPipeline.retrieve()` enforces no latency SLO, does not require `tenant_id`, and `__embed` is a placeholder. | Docs reference a retrieval SLO; an absent tenant reaches `_search_index`. | Add the SLO and tenant check; make embedding a hook.  **Status:** Partly resolved: `_embed_query` is a hook (v1.1.2); v1.2 adds the embedding and index ports and takes the tenant from `ctx`. v1.22.0 requires the tenant; v1.23.0 removes the placeholder vector. v1.28.0 corrects the documents (E2A-092): `retrieve()` has no latency limit and writes no log entry of its own; the request deadline bounds the request. |
+| O-8 | `BaseToolService.execute()` does not apply `max_latency` (scoped 5.0 s). | Only per-attempt timeouts bound tool calls. | Apply the scoped SLO or document it as per-attempt only.  **Status:** Documented (v1.28.0, E2A-092): `timeout` bounds one attempt, the request deadline the whole call. |
 | O-9 | Several registry keys are not read by base classes: `approved_agents`, `approved_tools`, `approved_models`, `max_tokens`, `shadow_mode_enabled`, `shadow_target_pipeline`, `idempotency_store_url`, `rag_top_k`, `hybrid_alpha`, `tool_filter`, `mcp_protocol_version`; some `used_by` texts name retired methods (`__lookup_idempotency_store`). | Allow-lists and shadow mode look enforced but are subclass responsibilities. | Mark them "for subclass use" in the registry or wire them in. |
 | O-10 (resolved in v1.9.0, Section 15.3) | `BaseWorkflow` short-circuit flushes logs locally but does not call `observability_engine`. | Replays and conflicts are invisible in the telemetry backend. | Ship telemetry on the short-circuit path. |
 | O-11 | `_circuit_breaker()` is abstract on governance but never called; `ResiliencePolicy` is the active circuit. | Two circuit concepts. | Document `_circuit_breaker` as a metrics/policy hook or remove it. |
@@ -1522,9 +1562,10 @@ Resolution order for every key: call-time kwargs › config dict › environment
 
 | Key | Environment variable | Default | Used by |
 |---|---|---|---|
-| `guardrail_fields` | `GUARDRAIL_FIELDS` | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.26.0 every text of the state is screened) |
-| `guardrail_trusted_fields` | `GUARDRAIL_TRUSTED_FIELDS` | [] | v1.26.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
+| `guardrail_fields` | `GUARDRAIL_FIELDS` | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened) |
+| `guardrail_trusted_fields` | `GUARDRAIL_TRUSTED_FIELDS` | [] | v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
 | `guardrail_fail_open` | `GUARDRAIL_FAIL_OPEN` | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| `approval_ttl_seconds` | `APPROVAL_TTL_SECONDS` | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | `approved_agents` | `APPROVED_AGENTS` | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
 | `approved_models` | `APPROVED_MODELS` | [] | not read by core (E2A-092): for your own hook |
 | `approved_tools` | `APPROVED_TOOLS` | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools |
@@ -1608,6 +1649,7 @@ Resolution order for every key: call-time kwargs › config dict › environment
 | `min_confidence` | `MIN_CONFIDENCE` | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
 | `max_latency` | `MAX_LATENCY` | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call |
 | `max_tokens` | `MAX_TOKENS` | 5000 | not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens |
+| `memory_window_turns` | `MEMORY_WINDOW_TURNS` | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
 | `prompt_template` | `PROMPT_TEMPLATE` | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | `cache_refresh_token` | — | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 
@@ -1855,7 +1897,7 @@ This appendix lists the cross-cutting challenges E2A handles, so that a service'
 | # | Challenge | Mechanism | Specified in | Proof |
 |---|---|---|---|---|
 | C1 | The model chooses an action | `IntentRouter`: rules suggest, trusted bindings dispatch; low confidence clarifies | `e2a/routing.py`; capability declarations guide | `test_adaptive_contracts` |
-| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses | §8.7, §9.3 | `test_governance_stages` |
+| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses; `MODEL_AFTER_APPROVAL` | §8.7, §9.3 | `test_governance_stages`, `test_v1260` |
 | C3 | A stale or altered approval | `verify_approval`, `operation_digest` | `e2a/provenance.py`; adaptive compatibility guide | `test_adaptive_contracts` |
 | C4 | Success claimed, not proven | `BaseAgent._confirm` → `PhysicalOutcome` | §4, §8.2, §10.2 | `test_async_access`, `smoke_test_concurrency` |
 

@@ -211,7 +211,7 @@
       "default": [
         "query"
       ],
-      "used_by": "v1.6.1: ManagedGuardrailStage \u2014 state fields in which a text that the classifier masked replaces the original (since v1.26.0 every text of the state is screened)",
+      "used_by": "v1.6.1: ManagedGuardrailStage \u2014 state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened)",
       "registered_by": "e2a"
     },
     {
@@ -220,7 +220,7 @@
       "group": "Governance",
       "env": "GUARDRAIL_TRUSTED_FIELDS",
       "default": [],
-      "used_by": "v1.26.0: ManagedGuardrailStage \u2014 state fields that are not screened, with everything below them, e.g. [\"policy_text\", \"mail.signature\"]",
+      "used_by": "v1.28.0: ManagedGuardrailStage \u2014 state fields that are not screened, with everything below them, e.g. [\"policy_text\", \"mail.signature\"]",
       "registered_by": "e2a"
     },
     {
@@ -648,6 +648,24 @@
       "env": "MAX_TOKENS",
       "default": 5000,
       "used_by": "not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "memory_window_turns",
+      "type": "integer",
+      "group": "Agents",
+      "env": "MEMORY_WINDOW_TURNS",
+      "default": 10,
+      "used_by": "SlidingWindowMemory.prune(), run_turn() \u2014 earlier turns a model gets; 0 = none (v1.27.0)",
+      "registered_by": "e2a"
+    },
+    {
+      "key": "approval_ttl_seconds",
+      "type": "number",
+      "group": "Governance",
+      "env": "APPROVAL_TTL_SECONDS",
+      "default": null,
+      "used_by": "BaseWorkflow / BaseOrchestrator \u2014 a paused request can be decided this long; empty = no limit (v1.27.0)",
       "registered_by": "e2a"
     },
     {
@@ -1737,6 +1755,8 @@
               "min_confidence",
               "max_latency",
               "max_tokens",
+              "memory_window_turns",
+              "approval_ttl_seconds",
               "approved_agents",
               "approved_models",
               "approved_tools",

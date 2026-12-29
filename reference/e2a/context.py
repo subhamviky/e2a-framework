@@ -55,7 +55,7 @@ _user_token = ContextVar('e2a_user_token', default=None)
 
 @contextmanager
 def gateway_user(token: str, *, tenant_id: str):
-    """Run a workflow or an agent with the token of the user who asks (v1.26.0, E2A-090):
+    """Run a workflow or an agent with the token of the user who asks (v1.28.0, E2A-090):
 
         with gateway_user(user_token, tenant_id='acme'):
             workflow.execute(state, config)

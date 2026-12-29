@@ -337,7 +337,7 @@ class ManagedGuardrailStage(IngressStage):
 
     A subclass implements only _screen(text, ctx) -> GuardrailVerdict; which service it asks
     is the provider layer's business. E2A owns the rules, the same for every classifier:
-    * EVERY text of the state is screened, nested ones too (v1.26.0, E2A-088), as FirewallStage does,
+    * EVERY text of the state is screened, nested ones too (v1.28.0, E2A-088), as FirewallStage does,
       because any of them can reach a prompt or a tool. Each different text is one call of the
       classifier; texts without a letter (amounts, dates) are not sent;
     * `guardrail_trusted_fields` are not screened, for example a policy document of your own:

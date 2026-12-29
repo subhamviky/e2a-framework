@@ -6,13 +6,13 @@ V1.12.0 introduced opt-in contracts to E2A. The fixed agent and workflow paths r
 
 | Consumer | Released pins |
 |---|---|
-| Current Python core | E2A framework tag `v1.25.0`, with adapters `1.16.0` from the same tag. |
-| Current pair with orchestration or managed providers | E2A framework tag `v1.25.0`, optional orchestration `v0.5.4` and managed providers `v0.6.0`. Both pin that core tag. Managed providers `v0.6.0` needs it: its streams end with a result, which an older core cannot read. |
-| The pair before | E2A framework tag `v1.23.0`, orchestration `v0.5.3` and managed providers `v0.5.0`. No release of theirs pins `v1.24.0`. |
+| Current Python core | E2A framework tag `v1.27.0`, with adapters `1.17.0` from the same tag. |
+| Current pair with orchestration or managed providers | E2A framework tag `v1.27.0`, optional orchestration `v0.6.0` and managed providers `v0.6.1`. Both pin that core tag. `converse()` of orchestration `v0.6.0` needs it for `run_turn()`. |
+| The pairs before | `v1.25.0` with orchestration `v0.5.4` and managed providers `v0.6.0`; `v1.23.0` with orchestration `v0.5.3` and managed providers `v0.5.0`. No release of theirs pins `v1.24.0` or `v1.26.0`. |
 | Managed providers, earlier pairs | `v0.2.7` pins the core and adapter Git sources at `v1.18.0`. The adapter package version at that tag remains `1.13.0`. Its Gemini extra CI installs orchestration `v0.4.1`. `v0.2.6` with orchestration `v0.3.1` remains the pair for E2A `v1.16.0`. |
-| Finance assistant (checked at the `v1.18.0` adoption) | E2A `v1.18.0`, orchestration `v0.4.1` and optional managed providers `v0.2.7`. It composes through `bindings_from_profile`. |
+| Finance assistant (checked at the `v1.27.0` adoption) | E2A `v1.27.0`, orchestration `v0.6.0` and optional managed providers `v0.6.1`. It composes through `bindings_from_profile`. |
 | Order-to-cash, reconciliation and the settlement audit (checked at the `v1.18.0` adoption) | E2A `v1.18.0` and optional managed providers `v0.2.7`. Order-to-cash and the audit assistant re-export `PagedIndex`. Reconciliation uses `build_profile_llm` only. |
-| A2C | Pins its own E2A tag (`v1.25.0` in A2C `v1.20.0`). |
+| A2C | Pins its own E2A tag (`v1.27.0` in A2C `v1.20.1`). |
 | Java and DSA | The Java packages on the `v1.18.0` tag remain `1.11.0`; `v1.21.0` releases them again as `1.21.0`, and `v1.24.0` and the current release have them as `1.24.0`. DSA pins were not part of this adoption. Python adaptive features carry no Java parity claim. |
 
 `PagedIndex` and `build_profile_llm` are the public additions at `v1.18.0` ([ADR 0013](engineering/adr/0013-share-paged-index-and-profile-bootstrap-by-composition.md)):
@@ -88,11 +88,40 @@ These are provisional opt-in defaults. Resolve through the normal override, conf
 
 ## History and approval
 
-Use `InMemoryConversationStore(retention_seconds=ttl, redact=policy_redactor)` for offline use. A trusted provisioner chooses unique IDs and an explicit participant set containing the owner. Never reuse deleted IDs. The owner may delete with an expected version. Expiry is absolute from creation. Reads and writes purge expired entries. Call `purge_expired()` on a timer for idle stores. The reference ACL is fixed. Check current entitlement at ingress and revoke access there. Use only opaque authorized evidence and workflow identifiers. Redaction applies to message text. Reject credentials and sensitive reference fields before storage.
+Use `InMemoryConversationStore(retention_seconds=ttl, redact=policy_redactor)` for offline use. A trusted provisioner chooses unique IDs and an explicit participant set containing the owner. Never reuse deleted IDs. The owner may delete with an expected version. Expiry is absolute from creation. Reads and writes purge expired entries. Call `purge_expired()` on a timer for idle stores. The reference ACL is fixed. Check current entitlement at ingress and revoke access there. Use only opaque authorized evidence and workflow identifiers. Redaction applies to message text, and since v1.27.0 to every text and number of a stored turn. Reject credentials and sensitive reference fields before storage.
 
-Load the authorized snapshot and call `compare_and_append(identity, conversation_id, snapshot.version, message)` with a stable message ID. A conflict requires a fresh authorized read. The application must serialize whole turns or reserve them before dispatch. A message append does not commit a workflow. Retain the turn-to-claim association outside chat, recover partial failures by querying that claim, and never replan on approval resume. Check an adapter with `e2a.port_contract.check_conversation_store(make)` where make accepts a clock.
+Load the authorized snapshot and call `compare_and_append(identity, conversation_id, snapshot.version, message)` with a stable message ID. A conflict requires a fresh authorized read. The application must serialize whole turns or reserve them before dispatch; `run_turn()` (v1.27.0) does this. A message append does not commit a workflow. Retain the turn-to-claim association outside chat, recover partial failures by querying that claim, and never replan on approval resume. Check an adapter with `e2a.port_contract.check_conversation_store(make)` where make accepts a clock.
 
 Compute `operation_digest` from the verified requester, registered operation, authoritative revision and complete sourced arguments. Use canonical minor units and include currency. Store the digest in a trusted immutable approval checkpoint. A digest alone grants no authority. Enforce entitlement through the existing workflow. Require independent approval and quorum where the operation policy calls for them. On resume call `verify_approval` with the original requester and a trusted current-state and per-source permission predicate. Reject changes, stale observations and missing authorization. Future observations are rejected by default. From E2A v1.16.1, trusted verifier code can pass `future_skew_seconds` from 0 to 5 for measured clock skew. The setting applies only to future observation timestamps. The maximum age, digest, current-state predicate and authorization still apply. Condition the actual write on the same revision. Keep the existing stable effect key and physical readback. Neither conversation history nor a model response confirms a write.
+
+### A chat turn around a workflow
+
+Since v1.27.0. The offline example is [`reference/billing_chat.py`](../reference/billing_chat.py).
+
+```python
+from e2a import TurnAnswer, run_turn
+
+def work(history, key):                       # history: the earlier turns, without this question
+    state = workflow.execute({"tenant_id": who.tenant_id, "user_id": who.subject, "query": question,
+                              "conversation_history": history}, config, idempotency_key=key)
+    return TurnAnswer.from_state(state)       # links the checkpoint when the workflow waits for an approval
+
+result = run_turn(store, who, conversation_id, turn_id, question, work, config=config)
+```
+
+- **`turn_id`** comes from the client: new for each question, the same for a retry. A retry gets `REPEATED` with the stored entry, or `UNRESOLVED` while no result is stored. In both cases nothing runs.
+- **The agent** puts `state.get("conversation_history", [])` between its system message and the question. A step that runs after an approval does not get the history.
+- **The window** is `memory_window_turns` (default 10). A turn is kept or dropped whole. `context_budget` still applies after it.
+- **What is stored:** the question, tool calls with results, and the answer, redacted by the store. The store refuses a call without its result. It does not keep pictures, documents or `provider_data`.
+- **Access:** pass `visible=` to check again that the reader may see the evidence of an earlier turn.
+- **A workflow reference is what was true then.** Ask the checkpoint store for the present state before you answer a question about it.
+- **A process that stopped** leaves its turn open, and the conversation refuses new turns. Check what the workflow did under `turn_key(...)`, then call `abandon_turn()`.
+
+If you must not keep chat text, do not use `run_turn()` with dialogue: return `TurnAnswer(..., remember=False)`. Only the references stay.
+
+### How long an approval waits
+
+Set `approval_ttl_seconds` (v1.27.0). A later decision gets `APPROVAL_EXPIRED`, and nothing runs. Without it, a request waits without limit, as before. Pass `reason` in the decision to store why.
 
 ## Prepared response evaluation
 

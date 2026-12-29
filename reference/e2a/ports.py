@@ -348,7 +348,7 @@ def complete_claim(store: 'BaseIdempotencyStore', idempotency_key: str, result: 
 class BaseCheckpointStore(ABC):
     """Where a paused workflow waits for a human decision (v1.2, design note 01, E-17).
     A checkpoint is {'checkpoint_id', 'tenant_id', 'status': 'PENDING', 'step', 'state',
-    'idempotency_key', 'correlation_id', 'requested_by', 'reason', 'created_at'}.
+    'idempotency_key', 'correlation_id', 'requested_by', 'reason', 'created_at', 'expires_at'}.
     BaseWorkflow saves it when a step pauses and resume() decides it exactly once."""
 
     # v1.23.0 (E2A-013): True when save() is create-if-absent. Only then does a repeated request get
@@ -367,16 +367,49 @@ class BaseCheckpointStore(ABC):
     @abstractmethod
     def decide(self, checkpoint_id: str, status: str, decided_by: str,
                config: Dict[str, Any] = None, **kwargs) -> bool:
-        """PENDING -> status ('APPROVED' | 'REJECTED') as ONE atomic conditional write.
+        """PENDING -> status ('APPROVED' | 'REJECTED' | 'EXPIRED') as ONE atomic conditional write.
         False when it was no longer PENDING: a second or concurrent decision never
-        resumes the workflow twice."""
+        resumes the workflow twice. kwargs: tenant_id; decision_reason (v1.27.0), the decider's
+        words, which load() returns as 'decision_reason'."""
+
+
+def approval_expiry(config: Dict[str, Any], now: float) -> Optional[float]:
+    """When an approval that starts now ends (`approval_ttl_seconds`), or None for no limit (v1.27.0)."""
+    ttl = resolve_config('approval_ttl_seconds', config)
+    if ttl is None or ttl == '':
+        return None
+    if not 0 < float(ttl) < float('inf'):
+        raise ValueError('approval_ttl_seconds must be a positive number')
+    return now + float(ttl)
+
+
+def expire_checkpoint(store: 'BaseCheckpointStore', checkpoint: Dict[str, Any], config: Dict[str, Any] = None) -> bool:
+    """Is this checkpoint past its time (v1.27.0)? One that still waits is then decided as EXPIRED. There is no
+    timer: this runs when someone decides, or sends the same request again."""
+    if checkpoint['status'] == 'EXPIRED':
+        return True
+    end = checkpoint.get('expires_at')
+    if checkpoint['status'] != 'PENDING' or end is None or time.time() < end:
+        return False
+    return store.decide(checkpoint['checkpoint_id'], 'EXPIRED', 'system:expired', config,
+                        tenant_id=checkpoint['tenant_id'])
+
+
+def decision_reason(decision: Dict[str, Any]) -> Dict[str, str]:
+    """{'decision_reason': ...} from decision['reason'], or {} without one (v1.27.0). At most 1,000 characters."""
+    reason = decision.get('reason')
+    if reason is None or reason == '':
+        return {}
+    if not isinstance(reason, str) or len(reason) > 1000:
+        raise ValueError('the reason of a decision is a text of at most 1,000 characters')
+    return {'decision_reason': reason}
 
 
 def save_checkpoint(store: 'BaseCheckpointStore', checkpoint: Dict[str, Any], identity: Optional[Sequence[Any]],
                     config: Dict[str, Any] = None) -> str:
     """Save a PENDING checkpoint and return its id (v1.23.0, E2A-013). `identity` says which request
     this is (key, step, content, requester): while its checkpoint is pending, a repeat gets the same
-    id and no second approval task. After a decision a new pause is a new task. Without an identity
+    id and no second approval task. After a decision, or after its time is over, a new pause is a new task. Without an identity
     (None), or with a store that cannot create-if-absent, the id is random."""
     tenant_id = checkpoint['tenant_id']
     if identity is not None and store.save_if_absent:
@@ -386,7 +419,8 @@ def save_checkpoint(store: 'BaseCheckpointStore', checkpoint: Dict[str, Any], id
             if store.save(dict(checkpoint, checkpoint_id=checkpoint_id), config, tenant_id=tenant_id):
                 return checkpoint_id
             existing = store.load(checkpoint_id, config, tenant_id=tenant_id)
-            if existing is not None and existing['status'] == 'PENDING':
+            if existing is not None and existing['status'] == 'PENDING' and not expire_checkpoint(
+                    store, existing, config):
                 return checkpoint_id
     checkpoint_id = str(uuid.uuid4())
     store.save(dict(checkpoint, checkpoint_id=checkpoint_id), config, tenant_id=tenant_id)

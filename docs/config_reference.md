@@ -76,9 +76,10 @@ Every config key and environment variable used by the E2A framework, grouped by 
 
 | Config key | Environment variable | Default | Used by |
 |---|---|---|---|
-| guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.26.0 every text of the state is screened) |
-| guardrail_trusted_fields | GUARDRAIL_TRUSTED_FIELDS | [] | v1.26.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
+| guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened) |
+| guardrail_trusted_fields | GUARDRAIL_TRUSTED_FIELDS | [] | v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
 | guardrail_fail_open | GUARDRAIL_FAIL_OPEN | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | approved_agents | APPROVED_AGENTS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
 | approved_models | APPROVED_MODELS | [] | not read by core (E2A-092): for your own hook |
 | approved_tools | APPROVED_TOOLS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy and the agent's allowed_tools |
@@ -162,6 +163,7 @@ Every config key and environment variable used by the E2A framework, grouped by 
 | min_confidence | MIN_CONFIDENCE | 0.85 | BaseAgent.run(), LLMOnlyAgent.run() — fallback threshold |
 | max_latency | MAX_LATENCY | 2.0 (5.0 for BaseToolService, 1.0 for CQRS) | BaseAgent.run(): a slower run is logged and recorded in state['slo_breached'], not raised. CQRS: mutate() logs, fetch() raises NFRViolationError. BaseToolService.execute() does not check it (E2A-092): timeout and the deadline bound a tool call |
 | max_tokens | MAX_TOKENS | 5000 | not read by core (E2A-092): use max_token_budget (TokenBudgetStage) and max_output_tokens |
+| memory_window_turns | MEMORY_WINDOW_TURNS | 10 | SlidingWindowMemory.prune(), run_turn() — earlier turns a model gets; 0 = none (v1.27.0) |
 | prompt_template | PROMPT_TEMPLATE | (unset) | BaseAgent._build_messages() — default prompt template when no registry is used |
 | cache_refresh_token | — (not env-resolvable) | 'v1' | BaseAgent._build_messages() — mutate to force a context-cache miss |
 

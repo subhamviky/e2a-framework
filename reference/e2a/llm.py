@@ -22,7 +22,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
-from .llm_types import ModelResult, Usage
+from .llm_types import ModelResult, Usage, estimate_message_tokens
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
 from .config import is_set, resolve_config
@@ -214,7 +214,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
           own side, so E2A takes no refusal route for it;
         * the result is enriched for telemetry (`_record_telemetry`), with `cost_usd` from
           `model_price_table` when the model is priced. An answer of a route is recorded once, with
-          the tokens and the price of the model that gave it (v1.26.0, E2A-085)."""
+          the tokens and the price of the model that gave it (v1.28.0, E2A-085)."""
         route_depth, route = kwargs.pop('_e2a_route_depth', 0), kwargs.pop('_e2a_route', None) or {}
         telemetry_ctx = {'agent': kwargs.pop('agent_name', None), 'step': kwargs.pop('workflow_step', None)}
         cfg = {**self._config, **(config or {})}
@@ -228,7 +228,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                                             tenant_id, message_log, failed_keys, deadline, kwargs, telemetry_ctx)
                 if routed is not None:
                     del failed_keys[failed_before:]          # the routed answer stands: no failed key
-                    # v1.26.0 (E2A-085): the routed call has recorded its tokens, cost and model itself
+                    # v1.28.0 (E2A-085): the routed call has recorded its tokens, cost and model itself
                     span.set_attributes({'e2a.status': routed.get('status'),
                                          'e2a.fallback_from': routed['fallback_from']['model_id']})
                     return routed
@@ -384,7 +384,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 cached = await self._check_semantic_cache(
                     messages, cfg, tenant_id=tenant_id, **self.__extras(kwargs))
                 if cached:
-                    # v1.26.0 (E2A-096): the tokens, cost and route belong to the call that was stored, not to this one
+                    # v1.28.0 (E2A-096): the tokens, cost and route belong to the call that was stored, not to this one
                     spent = ('usage', 'cost_usd', 'fallback_from')
                     meta = {k: v for k, v in (cached.get('metadata') or {}).items() if k not in spent}
                     hit = dict({k: v for k, v in cached.items() if k not in spent},
@@ -662,7 +662,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 if key not in failed_keys:
                     failed_keys.append(key)
                 self._handle_error(e, messages, cfg, **common, failed_keys=failed_keys)
-                # v1.26.0 (E2A-093): the call is recorded as process_inference records a failed or refused one
+                # v1.28.0 (E2A-093): the call is recorded as process_inference records a failed or refused one
                 lost = (self.__refused if isinstance(e, ModelRefusal) else self.__failed)(e, correlation_id, tenant_id)
                 span.set_attributes(self.__telemetry(lost, cfg, kwargs, tenant_id, telemetry_ctx))
                 raise
@@ -696,7 +696,20 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     # PROTECTED hooks — fully implemented; override only to specialise
     # ----------------------------------------------------------------
     def _estimate_tokens(self, message: Dict[str, Any]) -> int:
-        return len(str(message.get('content', ''))) // 4 + 4
+        return estimate_message_tokens(message)        # v1.26.0: tool calls count too
+
+    @staticmethod
+    def _message_groups(messages) -> List[List[int]]:
+        """The positions of the messages in units that only make sense whole (v1.26.0): an assistant
+        message with tool calls and the tool results that follow it, or one other message."""
+        groups: List[List[int]] = []
+        for i, message in enumerate(messages):
+            if message.get('role') == 'tool' and groups and (
+                    messages[groups[-1][0]].get('tool_calls') or messages[groups[-1][0]].get('role') == 'tool'):
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        return groups
 
     def _manage_context_budget(self, messages, budget, reasoning_budget, config, **kwargs):
         """Working-set management. System / priority-0 messages are
@@ -704,7 +717,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         rest is compressible history, kept newest-first as one contiguous
         recent window. Conversation order is preserved. Pinned + active
         alone exceeding the budget is an NFR violation, never silently
-        truncated."""
+        truncated. v1.26.0: a tool call and its results are kept or dropped
+        together; a provider refuses one without the other."""
         if not messages:
             raise ValueError('messages must be a non-empty list')
         effective = budget - (reasoning_budget or 0)
@@ -712,16 +726,18 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                   if m.get('priority') == 0 or m.get('role') == 'system'}
         active = ({i for i, m in enumerate(messages) if m.get('priority') == 1}
                   | {len(messages) - 1}) - pinned
+        groups = self._message_groups(messages)
+        active |= {i for g in groups if (pinned | active) & set(g) for i in g} - pinned
         invariant = sum(self._estimate_tokens(messages[i]) for i in pinned | active)
         if invariant > effective:
             raise NFRViolationError(
                 f'Context overflow: pinned+active ({invariant}) exceed budget ({effective}).')
         remaining, keep = effective - invariant, set(pinned | active)
-        for i in reversed([j for j in range(len(messages)) if j not in keep]):
-            cost = self._estimate_tokens(messages[i])
+        for group in reversed([g for g in groups if g[0] not in keep]):
+            cost = sum(self._estimate_tokens(messages[i]) for i in group)
             if cost > remaining:
                 break
-            keep.add(i)
+            keep.update(group)
             remaining -= cost
         return [messages[i] for i in sorted(keep)]
 
@@ -806,7 +822,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
         return text, count
 
     def _redact_structured(self, value: Any):
-        """Egress DLP for parsed output (v1.26.0, E2A-091): _redact_sensitive() on every text in it, at any
+        """Egress DLP for parsed output (v1.28.0, E2A-091): _redact_sensitive() on every text in it, at any
         depth. Field names, numbers and the structure stay. Returns (redacted_value, redaction_count)."""
         if isinstance(value, str):
             return self._redact_sensitive(value)

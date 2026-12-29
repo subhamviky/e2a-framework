@@ -52,18 +52,18 @@ Firestore and Cosmos DB share one implementation of the ports, `e2a_adapters.cas
 
 ## Install
 
-Install the core and adapter source from the same verified E2A Git tag. For v1.25.0, the core package is 1.25.0 and the adapter package is 1.16.0. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
+Install the core and adapter source from the same verified E2A Git tag. For v1.27.0, the core package is 1.27.0 and the adapter package is 1.17.0. See the [current compatibility guide](../docs/adaptive-compatibility.md) before changing a consumer's pins:
 
 ```bash
-pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0" \
-            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.25.0#subdirectory=adapters"
+pip install "e2a-framework @ git+https://github.com/subhamviky/e2a-framework.git@v1.27.0" \
+            "e2a-adapters[aws] @ git+https://github.com/subhamviky/e2a-framework.git@v1.27.0#subdirectory=adapters"
 ```
 
 Poetry:
 
 ```toml
-"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.25.0" }
-"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.25.0", subdirectory = "adapters", extras = ["aws"] }
+"e2a-framework" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.27.0" }
+"e2a-adapters" = { git = "https://github.com/subhamviky/e2a-framework.git", tag = "v1.27.0", subdirectory = "adapters", extras = ["aws"] }
 ```
 
 ## DynamoDB
@@ -208,8 +208,12 @@ history = store.compare_and_append(identity, conversation_id, 0,
                                    ConversationMessage(turn_id, ""))
 ```
 
-The example discards text. Use only opaque IDs for evidence and workflow references.
-The redactor applies to text only. Treat document keys and participant hashes as
+The example discards text. For a chat with a workflow, use `e2a.run_turn()` instead of
+appending yourself (core v1.27.0, adapters 1.17.0): it stores a whole turn in one entry, up
+to 256 KiB, and takes two entries for each turn, so a conversation holds 64 turns.
+
+Use only opaque IDs for evidence and workflow references.
+The redactor applies to the text and to every text and number of a stored turn, not to references. Treat document keys and participant hashes as
 pseudonymous. The application must enforce access to the underlying evidence again
 on every turn. Workflow references are historical observations.
 

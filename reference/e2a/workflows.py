@@ -34,7 +34,8 @@ from ._contract import call_hook, declares_ctx
 from .context import MessageLog, RequestContext
 from .observability import BaseObservability
 from .agents import BaseAgent
-from .ports import BaseCheckpointStore, BaseIdempotencyStore, complete_claim, save_checkpoint
+from .ports import (BaseCheckpointStore, BaseIdempotencyStore, approval_expiry, complete_claim, decision_reason,
+                    expire_checkpoint, save_checkpoint)
 from .stages import GovernanceRefusal
 
 
@@ -116,12 +117,12 @@ class Steps:
 
 
 class ResumeRefused(GovernanceRefusal, PermissionError):
-    """resume() refused: code UNKNOWN_CHECKPOINT, ALREADY_DECIDED or DECIDER_REFUSED."""
+    """resume() refused: code UNKNOWN_CHECKPOINT, ALREADY_DECIDED, APPROVAL_EXPIRED or DECIDER_REFUSED."""
     code = 'RESUME_REFUSED'
 
 
 # written by resume() and by a pause; removed from every incoming request
-_APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id')
+_APPROVAL_FIELDS = ('approval_granted', 'approved_by', 'checkpoint_id', 'decision_reason')
 
 
 def _content_hash(state: Dict[str, Any]) -> str:
@@ -130,6 +131,7 @@ def _content_hash(state: Dict[str, Any]) -> str:
                 'status', 'response', 'outcome', 'cumulative_tokens_used', 'trace_context',
                 # v1.2: workflow bookkeeping and the approval decision are not request content
                 'steps', 'evaluation', 'refusal', 'checkpoint_id', 'approval_granted', 'approved_by',
+                'decision_reason', 'conversation_history',      # v1.27.0: the same turn, whatever was said before
                 # v1.9.0: evaluation and the run's path are bookkeeping too
                 'eval_outcome', 'trajectory', 'failure', 'model_refusal'}
     body = {k: v for k, v in state.items() if k not in volatile}
@@ -137,7 +139,8 @@ def _content_hash(state: Dict[str, Any]) -> str:
 
 
 def _snapshot(state: Dict[str, Any]) -> Dict[str, Any]:
-    body = {k: v for k, v in state.items() if k not in ('message_log', 'failed_keys')}
+    # v1.27.0: the chat history stays in the conversation store, with its own retention and access rules
+    body = {k: v for k, v in state.items() if k not in ('message_log', 'failed_keys', 'conversation_history')}
     try:
         return copy.deepcopy(body)
     except Exception:           # an object that cannot be copied travels by reference
@@ -298,12 +301,15 @@ class BaseWorkflow(ABC, _PropagationMixin):
     def resume(self, checkpoint_id: str, decision: Dict[str, Any], config: Dict[str, Any] = None,
                tenant_id: str = None, **kwargs) -> Dict[str, Any]:
         """Public entry point (v1.2): continue a paused workflow with a human decision,
-        often days after it paused. decision = {'approved': bool, 'decided_by': str, ...}.
+        often days after it paused. decision = {'approved': bool, 'decided_by': str,
+        'reason': str (optional, stored with the decision)}.
         Guarantees: the checkpoint exists for this tenant and is still pending; the decider
         is allowed (_authorize_decision, four eyes by default); it is decided exactly once
         (a second or concurrent resume is refused); an approved resume continues AT the
         paused step, under the original idempotency key. A rejection executes nothing.
-        Raises ResumeRefused (code UNKNOWN_CHECKPOINT | ALREADY_DECIDED | DECIDER_REFUSED)."""
+        With approval_ttl_seconds an approval ends: after that nothing runs (v1.27.0).
+        Raises ResumeRefused (code UNKNOWN_CHECKPOINT | ALREADY_DECIDED | APPROVAL_EXPIRED |
+        DECIDER_REFUSED)."""
         config = config or {}
         given = kwargs.pop('ctx', None)
         tenant_id = tenant_id or (given.tenant_id if given else None)
@@ -315,13 +321,19 @@ class BaseWorkflow(ABC, _PropagationMixin):
         checkpoint = store.load(checkpoint_id, config, tenant_id=tenant_id)
         if checkpoint is None:
             raise ResumeRefused(f'no checkpoint {checkpoint_id} for this tenant', 'resume', code='UNKNOWN_CHECKPOINT')
-        if checkpoint['status'] != 'PENDING':
+        if checkpoint['status'] not in ('PENDING', 'EXPIRED'):
             raise ResumeRefused(f'checkpoint {checkpoint_id} was already decided', 'resume', code='ALREADY_DECIDED')
         ctx = RequestContext.begin(
             tenant_id=tenant_id, config=config, idempotency_key=checkpoint['idempotency_key'],
             correlation_id=kwargs.pop('correlation_id', None) or (given.correlation_id if given else None),
             trace={'resumed_from': checkpoint['correlation_id'], 'checkpoint_id': checkpoint_id},
             overrides=kwargs)
+        reason = decision_reason(decision)
+        if expire_checkpoint(store, checkpoint, config):
+            if checkpoint['status'] == 'PENDING' and checkpoint.get('effect') == PhysicalOutcome.COMMITTED.value:
+                self.__settle_rejected(dict(checkpoint['state']), checkpoint, ctx, config)
+            raise ResumeRefused(f'the time to decide checkpoint {checkpoint_id} is over', 'resume',
+                                code='APPROVAL_EXPIRED')
         if not self._authorize_decision(checkpoint, decision, ctx):
             raise ResumeRefused('the decider may not decide this checkpoint' + (
                 '' if checkpoint.get('requested_by') else
@@ -329,7 +341,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
                 'resume', code='DECIDER_REFUSED')
         approved = bool(decision.get('approved'))
         if not store.decide(checkpoint_id, 'APPROVED' if approved else 'REJECTED', decision.get('decided_by'),
-                            config, tenant_id=tenant_id):
+                            config, tenant_id=tenant_id, **reason):
             raise ResumeRefused(f'checkpoint {checkpoint_id} was decided concurrently', 'resume',
                                 code='ALREADY_DECIDED')
         state = self._rehydrate_state(checkpoint, decision, ctx)
@@ -337,7 +349,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
         if not approved:
             if checkpoint.get('effect') == PhysicalOutcome.COMMITTED.value:
                 self.__settle_rejected(state, checkpoint, ctx, config)
-            state.update(status='REJECTED', message_log=[], failed_keys=[])
+            state.update(status='REJECTED', message_log=[], failed_keys=[], **reason)
             return state
         if checkpoint.get('step') is None:          # paused by a v1.1 workflow: run it again, approved
             return self.__run(state, config, dict(kwargs, ctx=ctx))
@@ -417,12 +429,14 @@ class BaseWorkflow(ABC, _PropagationMixin):
         if not requester:
             logging.warning('%s: paused for approval without requested_by or user_id: the default four-eyes '
                             'check will refuse every decision', type(self).__name__)
+        now = time.time()
         state['checkpoint_id'] = save_checkpoint(
             store, {'tenant_id': ctx.tenant_id, 'status': 'PENDING',
                     'step': step_name, 'state': snapshot, 'idempotency_key': ctx.idempotency_key,
                     'correlation_id': ctx.correlation_id, 'fingerprint': fingerprint, 'effect': effect,
                     'requested_by': requester,
-                    'reason': getattr(interrupt, 'reason', str(interrupt)), 'created_at': time.time()},
+                    'reason': getattr(interrupt, 'reason', str(interrupt)), 'created_at': now,
+                    'expires_at': approval_expiry(config, now)},
             [key, step_name, digest, requester] if key and digest else None, config)
 
     @staticmethod

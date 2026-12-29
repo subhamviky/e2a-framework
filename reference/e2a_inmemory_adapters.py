@@ -90,7 +90,7 @@ class InMemoryIdempotencyStore(BaseIdempotencyStore):
 class InMemoryTransactionalStore(BaseTransactionalStore):
     """Versioned rows; put_if_version() is an atomic compare-and-set and
     rejects fenced (stale-lease) writes. Each table (`table_or_collection_name`, else 'default') has
-    its own rows and fencing tokens (v1.26.0, E2A-089)."""
+    its own rows and fencing tokens (v1.28.0, E2A-089)."""
 
     capabilities = frozenset({'transactional_store', 'transactional_outbox'})
 
@@ -224,6 +224,8 @@ class InMemoryCheckpointStore(BaseCheckpointStore):
             if cp is None or cp['status'] != 'PENDING':
                 return False
             cp.update(status=status, decided_by=decided_by, decided_at=time.time())
+            if kw.get('decision_reason'):
+                cp['decision_reason'] = kw['decision_reason']
             return True
 
 

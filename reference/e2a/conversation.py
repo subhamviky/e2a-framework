@@ -1,9 +1,10 @@
 """Versioned history. Workflow status references are observations only."""
+import json
 from dataclasses import dataclass, replace
 from math import isfinite
 from threading import Lock
 from time import monotonic
-from typing import Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .identity import Identity, _principal
 
@@ -29,11 +30,18 @@ class WorkflowRef:
 
 @dataclass(frozen=True)
 class ConversationMessage:
-    """One message of a conversation, with a stable id and references to its evidence and workflow."""
+    """One entry of a conversation, with a stable id and references to its evidence and workflow.
+
+    v1.27.0: `turn` holds the whole turn as canonical messages: the question, the tool calls with their results,
+    and the answer. One entry, so a call is never stored without its result. `status` is '' for a plain entry and
+    OPEN, DONE, FAILED or ABANDONED for one that e2a.turns wrote. Do not change the dicts of a loaded turn; use
+    e2a.turns.history_messages() for a copy."""
     message_id: str
     text: str
     evidence: tuple[EvidenceRef, ...] = ()
     workflow: WorkflowRef | None = None
+    turn: tuple[dict[str, Any], ...] = ()
+    status: str = ''
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,74 @@ def _id(value):
     if type(value) is not str or not value.strip() or len(value) > 256:
         raise ValueError('invalid reference')
     return value
+
+
+ENTRY_STATUSES = ('', 'OPEN', 'DONE', 'FAILED', 'ABANDONED')
+
+
+def _redacted(value, redact):
+    if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        text = redact(str(value))
+        if type(text) is not str:
+            raise ValueError('redaction failed')
+        return value if text == str(value) else text
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, Mapping):
+        return {str(k): _redacted(v, redact) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redacted(v, redact) for v in value]
+    raise ValueError(f'a stored turn holds JSON values only, not {type(value).__name__}')
+
+
+def _content(content, redact):
+    if isinstance(content, (list, tuple)):          # canonical parts; a picture cannot be redacted
+        content = [{'type': 'text', 'text': f"[{p['type']} not stored]"}
+                   if isinstance(p, Mapping) and p.get('type') in ('image', 'document') else p for p in content]
+    return _redacted(content or '', redact)
+
+
+def clean_turn(turn: Sequence[Mapping[str, Any]], redact: Callable[[str], str]) -> tuple[dict[str, Any], ...]:
+    """A turn as a store may keep it (v1.27.0): checked, copied and redacted. Every ConversationStore calls this
+    before it writes. ValueError unless the turn is one user message first, an answer without tool calls last, and
+    between them every tool call directly followed by exactly its own results.
+
+    Redaction covers every text and number: the content, the arguments of a tool call, and the tool results. Images
+    and documents are replaced by a note. The names of fields are not redacted. Kept fields: role, content,
+    tool_calls (id, name, arguments), tool_call_id. A `provider_data` is dropped: it is opaque, so it cannot be
+    redacted, and a provider needs it only inside the turn that made it. System messages are refused, so that an old
+    instruction does not come back with the history."""
+    if not isinstance(turn, (list, tuple)) or not all(isinstance(m, Mapping) for m in turn):
+        raise ValueError('a turn is a list of canonical messages')
+    if not turn:
+        return ()
+    roles = [m.get('role') for m in turn]
+    if roles[0] != 'user' or roles[-1] != 'assistant' or not set(roles[1:]) <= {'assistant', 'tool'}:
+        raise ValueError('a turn is one user message, then assistant and tool messages, then the answer')
+    out, waiting = [], []
+    for message in turn:
+        clean = {'role': message['role'], 'content': _content(message.get('content'), redact)}
+        if message['role'] == 'tool':
+            if message.get('tool_call_id') not in waiting:
+                raise ValueError('a tool result without its call')
+            waiting.remove(message['tool_call_id'])
+            clean['tool_call_id'] = message['tool_call_id']
+        elif waiting:
+            raise ValueError('a tool call without its result')
+        elif message['role'] == 'assistant' and message.get('tool_calls'):
+            if not all(isinstance(c, Mapping) for c in message['tool_calls']):
+                raise ValueError('a tool call is a dict')
+            clean['tool_calls'] = [{'id': _id(c.get('id')), 'name': _id(c.get('name')),
+                                    'arguments': _redacted(c.get('arguments') or {}, redact)}
+                                   for c in message['tool_calls']]
+            waiting = [c['id'] for c in clean['tool_calls']]
+            if len(set(waiting)) != len(waiting):
+                raise ValueError('two tool calls with one id')
+        out.append(clean)
+    if out[-1].get('tool_calls'):
+        raise ValueError('a tool call without its result')
+    json.dumps(out, allow_nan=False)                    # ValueError for what a store cannot keep
+    return tuple(out)
 
 
 class InMemoryConversationStore:
@@ -136,13 +212,15 @@ class InMemoryConversationStore:
                 raise ValueError('invalid workflow')
             _id(message.workflow.workflow_id)
             _id(message.workflow.status)
+        if message.status not in ENTRY_STATUSES:
+            raise ValueError('invalid status')
         original = self.load(identity, conversation_id)
         if type(expected_version) is not int or expected_version != original.version:
             raise ConversationConflict('stale version')
         text = self._redact(message.text)
         if type(text) is not str:
             raise ValueError('redaction failed')
-        clean = replace(message, text=text, evidence=evidence)
+        clean = replace(message, text=text, evidence=evidence, turn=clean_turn(message.turn, self._redact))
         with self._lock:
             key, (expires, owner, acl, history) = self._access(identity, conversation_id)
             if (history is not original

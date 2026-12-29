@@ -1,516 +1,161 @@
-"""v1.26.0: one record per model call, DLP for parsed output, every text through the classifier, tables of the
-in-memory store, the user's token for gateway tools, and the claim and secret scan of the build pipeline."""
-import asyncio
-import json
-import logging
-import subprocess
-import sys
-import threading
-
+"""v1.26.0: what an approval covers, and a context budget that keeps tool calls whole."""
 import pytest
 
-from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
-                 FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
-                 gateway_user)
-from e2a.core import PhysicalOutcome
-from e2a.context import MessageLog, ModifyAccess, ReadAccess
-from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
-from test_smoke_scripts import REFERENCE
-from test_v1230 import G2C, aidlc  # noqa: F401  (the fixture)
-from test_v1250 import ASK, Service
+from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseWorkflow, NFRViolationError, PhysicalOutcome,
+                 Step, Steps)
+from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore
+from e2a_simulated_llm import SimulatedLLMService
 
-SSN, CARD = '123-45-6789', '4111 1111 1111 1111'
 
+# ------------------------------------------------------------------ an approval covers what was seen
+class CountingLLM(SimulatedLLMService):
+    count = 0
 
-class Recorder(BaseObservability):
-    """Keeps what core reports: the records of model calls, the metrics and the spans."""
+    async def _dispatch_upstream_call(self, *args, **kwargs):
+        self.count += 1
+        return {'text': str(100 * self.count)}
 
-    def __init__(self):
-        self.records, self.metrics, self.spans, self.logs = [], [], [], []
 
-    def record_inference(self, attributes, config=None, **kwargs):
-        self.records.append(attributes)
-        super().record_inference(attributes, config, **kwargs)
+class ModelPays(BaseAgent):
+    agent_name = 'ModelPays'
 
-    def span(self, kind, name, attributes=None):
-        recorder = self
+    def __init__(self): self.paid = []
 
-        class Handle:
-            def __init__(self): self.seen = dict(attributes or {}, kind=kind)
-            def __enter__(self): recorder.spans.append(self.seen); return self
-            def __exit__(self, *a): return False
-            def set_attributes(self, more): self.seen.update(more)
-            def record_error(self, error_type, message=None): self.seen['error'] = (error_type, message)
-        return Handle()
+    def _build_messages(self, state, ctx): return [{'role': 'user', 'content': 'How much?'}]
 
-    def _emit_counter(self, name, value, dimensions=None, config=None, **kwargs):
-        self.metrics.append((name, value, (dimensions or {}).get('model')))
-    _emit_histogram = _emit_counter
+    def _evaluate_output(self, response, state, ctx):
+        state['amount'] = response['text']
+        return 1.0
 
-    def _ship_logs(self, enriched_logs, config, **kwargs): self.logs.extend(enriched_logs)
-    def _emit_metrics(self, metrics, config, **kwargs): pass
-    def _export_traces(self, correlation_id, logs, config, **kwargs): pass
+    def _fallback(self, state, ctx): return {'text': ''}
 
-    def total(self, name):
-        return sum(value for metric, value, _ in self.metrics if metric == name)
+    def _act(self, state, ctx):
+        self.paid.append(state['amount'])
+        return [PhysicalOutcome.COMMITTED]
 
 
-def infer(service, config=None, **kwargs):
-    return asyncio.run(service.process_inference(ASK, config, tenant_id='t1', **kwargs))
+class Propose(ModelPays):
+    agent_name = 'Propose'
+    _act = BaseAgent._act
 
 
-def stream(service, config=None, **kwargs):
-    async def read():
-        return [piece async for piece in service.process_inference_stream(ASK, config, tenant_id='t1', **kwargs)]
-    return asyncio.run(read())
+class Pay(ModelPays):
+    agent_name = 'Pay'
 
-
-# ------------------------------------------------------------------ one record per call (E2A-085)
-PRICES = {'big': {'input_per_mtok': 100.0, 'output_per_mtok': 100.0}, 'small': {'input_per_mtok': 1.0, 'output_per_mtok': 2.0}}
-SMALL_COST = (1000 * 1 + 500 * 2) / 1e6
-
-
-class Routed(BaseLLMAgentService):
-    """The model 'big' fails or refuses; every other model answers with 1000 + 500 tokens."""
-    first = None
-
-    async def _dispatch_upstream_call(self, messages, model_id, temperature, max_tokens, tools, stop_sequences,
-                                      cache_handle, config, **kwargs):
-        if model_id == 'big' and self.first == 'refusal':
-            return ModelResult(text='no', stop_reason='refusal')
-        if model_id in ('big', 'broken'):
-            raise ConnectionError('down')
-        return ModelResult(text=f'from {model_id}', usage=Usage(1000, 500))
-
-    async def _dispatch_upstream_stream(self, messages, model_id, temperature, max_tokens, config, **kwargs):
-        yield 'text'
-        yield ModelResult(usage=Usage(1000, 500))
-
-
-ROUTE = {'enable_semantic_cache': False, 'llm_max_retries': 0, 'model_id': 'big', 'model_price_table': PRICES}
-
-
-@pytest.mark.parametrize('kind', ['transient', 'refusal'])
-def test_e2a_085_a_routed_answer_is_recorded_once_for_the_model_that_answered(kind):
-    engine, service = Recorder(), Routed()
-    service.first = kind
-    out = infer(service, {**ROUTE, 'observability_engine': engine, 'model_routes': [{'on': [kind], 'to': 'small'}]},
-                agent_name='triage', workflow_step='s1')
-    assert out['cost_usd'] == pytest.approx(SMALL_COST) and out['fallback_from']['model_id'] == 'big'
-    assert len(engine.records) == 1
-    record = engine.records[0]
-    assert record['gen_ai.request.model'] == 'small' and record['e2a.cost_usd'] == out['cost_usd']
-    assert record['e2a.fallback_from'] == 'big' and record['e2a.agent'] == 'triage' and record['e2a.workflow_step'] == 's1'
-    assert engine.total('e2a.llm.tokens') == 1500 and engine.total('e2a.llm.inference_total') == 1
-    assert engine.total('e2a.llm.cost_usd') == pytest.approx(SMALL_COST)
-    outer, inner = [s for s in engine.spans if s['kind'] == 'model']           # nor do the spans add up to twice
-    assert 'gen_ai.usage.input_tokens' not in outer and 'e2a.cost_usd' not in outer
-    assert outer['e2a.fallback_from'] == 'big' and outer['e2a.status'] == 'SUCCESS'
-    assert inner['gen_ai.usage.input_tokens'] == 1000
-
-
-def test_e2a_085_a_route_to_another_service_uses_the_prices_and_the_engine_of_the_first():
-    engine = Recorder()
-    target = Routed({'enable_semantic_cache': False})
-    first = Routed({**ROUTE, 'observability_engine': engine,
-                    'model_routes': [{'on': ['transient'], 'llm_service': target, 'to': 'small'}]})
-    out = infer(first)
-    assert out['cost_usd'] == pytest.approx(SMALL_COST) and len(engine.records) == 1
-    own, target._config['model_price_table'] = Recorder(), {'small': {'input_per_mtok': 7.0}}
-    target._config['observability_engine'] = own                               # its own settings win
-    assert infer(first)['cost_usd'] == pytest.approx(0.007) and len(own.records) == 1 and len(engine.records) == 1
-
-
-def test_e2a_085_a_route_that_fails_too_is_recorded_as_failed_and_costs_nothing():
-    engine = Recorder()
-    out = infer(Routed(), {**ROUTE, 'observability_engine': engine, 'model_routes': [{'on': ['transient'], 'to': 'broken'}]})
-    assert out['status'] == 'FAILED' and engine.total('e2a.llm.tokens') == engine.total('e2a.llm.cost_usd') == 0
-    assert [r['gen_ai.request.model'] for r in engine.records] == ['broken', 'big']
-
-
-def test_e2a_085_a_stream_is_recorded_once_for_its_model():
-    engine = Recorder()
-    out = stream(Routed(), {**ROUTE, 'model_id': 'small', 'observability_engine': engine}, include_result=True)
-    assert out[-1]['cost_usd'] == pytest.approx(SMALL_COST) and len(engine.records) == 1
-    assert engine.records[0]['gen_ai.request.model'] == 'small' and engine.total('e2a.llm.tokens') == 1500
-
-
-# ------------------------------------------------------------------ a failed stream (E2A-093)
-@pytest.mark.parametrize('pieces, status, error', [
-    ([TimeoutError('down')], 'FAILED', TimeoutError), (['some text ' * 30, ConnectionError('cut')], 'FAILED', ConnectionError),
-    ([ModelRefusal('p', 'm1', 'no', 'violence')], 'REFUSED', ModelRefusal)])
-def test_e2a_093_a_failed_stream_is_recorded_once_like_a_failed_call(pieces, status, error):
-    engine, unary = Recorder(), Recorder()
-    failed = []
-    with pytest.raises(error):
-        stream(Service(streams=[pieces]), {'observability_engine': engine, 'llm_max_retries': 0}, failed_keys=failed,
-               correlation_id='c1', agent_name='triage')
-    infer(Service(answer=pieces[-1]), {'observability_engine': unary, 'llm_max_retries': 0}, correlation_id='c1',
-          agent_name='triage')
-    assert engine.records == unary.records and len(engine.records) == 1 and failed == ['c1']
-    assert engine.records[0]['e2a.status'] == status and engine.total('e2a.llm.inference_total') == 1
-
-
-def test_e2a_093_a_strict_schema_failure_and_a_closed_stream():
-    engine = Recorder()
-    config = {'observability_engine': engine, 'structured_output_strict': True}
-    with pytest.raises(ValueError):
-        stream(Service(streams=[['{"a": 1}']]), config, include_result=True, response_schema={'type': 'array'})
-    assert [r['e2a.status'] for r in engine.records] == ['FAILED']
-
-    async def close_early():
-        pieces = Service(streams=[['x' * 400, 'y' * 400]]).process_inference_stream(ASK, config, tenant_id='t1')
-        await pieces.__anext__()
-        await pieces.aclose()
-    asyncio.run(close_early())
-    assert len(engine.records) == 1                       # the reader stopped: nothing failed
-
-
-# ------------------------------------------------------------------ DLP for parsed output (E2A-091)
-ANSWER = {'name': 'Ann', 'ssn': SSN, 'lines': [{'note': f'card {CARD}', 'amount': 12.5, 'paid': True, 'due': None}]}
-MASKED = {'name': 'Ann', 'ssn': '[REDACTED_BY_E2A_DLP]',
-          'lines': [{'note': 'card [REDACTED_BY_E2A_DLP]', 'amount': 12.5, 'paid': True, 'due': None}]}
-SCHEMA = {'type': 'object', 'required': ['ssn'], 'properties': {'ssn': {'type': 'string', 'pattern': r'^\d{3}-\d{2}-\d{4}$'}}}
-
-
-@pytest.mark.parametrize('streamed', [False, True])
-def test_e2a_091_parsed_output_is_masked_like_the_text(streamed):
-    text = json.dumps(ANSWER)
-    service = Service(answer=ModelResult(text=text), streams=[[text[:30], text[30:]]])
-    out = stream(service, include_result=True, response_schema=SCHEMA)[-1] if streamed else infer(service, response_schema=SCHEMA)
-    assert out['structured_output'] == MASKED and json.loads(out['text']) == MASKED and out['dlp_redactions'] == 2
-    if not streamed:                                      # checked against what the model answered
-        assert out['structured_output_valid'] is True and 'schema_errors' not in out
-    off = infer(service, {'dlp_enabled': False}, response_schema=SCHEMA)
-    assert off['structured_output'] == ANSWER
-
-
-def test_e2a_091_nothing_that_quotes_the_output_shows_it():
-    log, failed = [], []
-    wrong = {'type': 'object', 'properties': {'ssn': {'enum': ['x']}}}
-    out = infer(Service(answer={'text': json.dumps({'ssn': SSN})}), response_schema=wrong)
-    assert out['structured_output_valid'] is False and SSN not in json.dumps(out)
-    out = infer(Service(answer={'text': f'no JSON {SSN}'}), response_schema=wrong)
-    assert SSN not in json.dumps(out) and 'raw' in out['structured_output']
-    out = infer(Service(answer={'text': json.dumps({'ssn': SSN})}), {'structured_output_strict': True},
-                response_schema=wrong, message_log=log, failed_keys=failed)
-    assert out['status'] == 'FAILED' and SSN not in json.dumps(out) + json.dumps(log)
-
-
-# ------------------------------------------------------------------ a semantic cache hit (E2A-096)
-class Cached(Service):
-    stored = None
-
-    async def _check_semantic_cache(self, messages, config, tenant_id=None, **kwargs):
-        return self.stored
-
-    async def _store_semantic_cache(self, messages, payload, config, tenant_id=None, **kwargs):
-        self.stored = payload
-
-
-class Answer(BaseAgent):
-    def _build_messages(self, state, ctx): return ASK
-    def _evaluate_output(self, response, state, ctx): return 1.0
-    def _fallback(self, state, ctx): return {}
-
-
-def test_e2a_096_a_cache_hit_costs_the_agent_and_the_reports_nothing():
-    service = Cached(ModelResult(text='due: 5', usage=Usage(1000, 500), raw_metadata={'request': 'r1'}))
-    engine = Recorder()
-    config = {'llm_service': service, 'enable_semantic_cache': True, 'observability_engine': engine,
-              'model_price_table': {'m1': PRICES['small']}}
-    state = Answer().run({'tenant_id': 't1'}, config)
-    assert state['cumulative_tokens_used'] == 1500 and engine.total('e2a.llm.tokens') == 1500
-    state = Answer().run({'tenant_id': 't1', 'cumulative_tokens_used': 40}, config)
-    assert state['response']['cached_semantic_hit'] and state['response']['text'] == 'due: 5'
-    assert state['cumulative_tokens_used'] == 40 and state['response']['metadata']['tokens_used'] == 0
-    assert engine.total('e2a.llm.tokens') == 1500 and engine.total('e2a.llm.cost_usd') == pytest.approx(SMALL_COST)
-    assert service.stored['usage']['input_tokens'] == 1000 and service.stored['metadata']['tokens_used'] == 1500
-
-
-def test_e2a_091_an_entry_stored_before_the_upgrade_is_masked_when_it_is_used():
-    service = Cached()
-    service.stored = {'status': 'SUCCESS', 'text': 'x', 'structured_output': {'ssn': SSN}}
-    out = infer(service, {'enable_semantic_cache': True})
-    assert out['cached_semantic_hit'] and SSN not in json.dumps(out) and service.stored['structured_output'] == {'ssn': SSN}
-
-
-# ------------------------------------------------------------------ the classifier (E2A-088)
-class Classifier(ManagedGuardrailStage):
-    def _screen(self, text, ctx):
-        self.__dict__.setdefault('asked', []).append(text)
-        if 'boom' in text:
-            raise RuntimeError('classifier down')
-        return GuardrailVerdict('attack' not in text, ['prompt_attack'], sanitized=text.replace('4111', '****'))
-
-
-@pytest.mark.parametrize('config', [{}, {'guardrail_fields': ['query', 'note']}])
-@pytest.mark.parametrize('field, value', [
-    ('query', 'attack'), ('email_body', 'an attack'), ('email', {'headers': {}, 'body': 'an attack'}),
-    ('lines', [{'text': 'ok'}, {'text': 'an attack'}]), ('extra', {'an attack': 1}), ('response', 'an attack')])
-def test_e2a_088_every_text_is_screened(config, field, value):
-    with pytest.raises(FirewallRefusal, match='prompt_attack'):
-        Classifier(config).check({'query': 'What is due?', field: value}, None, MessageLog())
-    with pytest.raises(FirewallRefusal, match='unavailable'):
-        Classifier(config).check({'query': 'hi', 'mail': {'body': 'boom'}}, None, MessageLog())
-
-
-def test_e2a_088_masking_stays_with_the_named_fields():
-    state = {'query': 'card 4111', 'note': 'card 4111 b', 'order': {'card': '4111 c'}}
-    assert Classifier().check(dict(state), None, MessageLog()) == {**state, 'query': 'card ****'}
-    named = Classifier({'guardrail_fields': ['note']}).check(dict(state), None, MessageLog())
-    assert named == {**state, 'note': 'card **** b'}
-
-
-def test_e2a_088_trusted_fields_and_what_is_not_sent():
-    stage = Classifier({'guardrail_trusted_fields': ['policy_text', 'mail.signature']})
-    state = {'query': 'hi', 'again': 'hi', 'policy_text': 'attack', 'mail': {'signature': 'attack', 'body': 'ok'},
-             'tenant_id': 'attack-7', 'trajectory': [{'args': {'x': 'attack'}}], 'amount': '12.50', 'due': '2026-12-28'}
-    assert stage.check(dict(state), None, MessageLog()) == state
-    assert sorted(stage.asked) == ['hi', 'ok']            # one call for each different text
-    with pytest.raises(TypeError, match='guardrail_trusted_fields'):
-        Classifier({'guardrail_trusted_fields': 'policy_text'})
-
-
-# ------------------------------------------------------------------ tables of the in-memory store (E2A-089)
-def test_e2a_089_each_table_has_its_own_rows_and_fences():
-    store = InMemoryTransactionalStore()
-    a, b = {'table_or_collection_name': 'orders'}, {'table_or_collection_name': 'invoices'}
-    assert store.put('k', 'order', **a) and store.get('k', **b) is None and store.get('k') is None
-    assert store.put_if_version('k', 'invoice', None, fencing_token=9, **b).committed
-    assert store.put_if_version('k', 'order 2', 1, fencing_token=3, **a).committed        # the other table's fence
-    assert store.put_if_version('k', 'late', 1, fencing_token=8, **b).status == 'FENCED'
-    assert store.get_versioned('k', **a) == ('order 2', 2) and store.get_versioned('k', **b) == ('invoice', 1)
-    assert store.delete('k', **a) and not store.delete('k', **a) and store.get('k', **b) == 'invoice'
-    store.put('k', 'plain')
-    assert store.get('k', table_or_collection_name='default') == 'plain'       # as the cloud adapters
-
-
-# ------------------------------------------------------------------ the user's token (E2A-090)
-TOKEN = 'eyJhbGciOi.user-ann.s1gnature'
-
-
-class Gateway(RestToolService):
-    """A gateway tool with require_user, as e2a-managed-providers has it: no token, no call."""
-    sends_user_token = True
-
-    def __init__(self, material=False, answer=None):
-        self.material, self.answer, self.sent = material, answer, []
-
-    def _validate_input(self, payload, config=None, **kwargs):
-        if not kwargs.get('gateway_token'):
-            raise PermissionError('require_user is set, and the call has no gateway_token: nothing was sent')
-        return True
-
-    async def _send_request(self, endpoint, body, token=None, timeout=None, config=None, **kwargs):
-        self.sent.append((kwargs['tenant_id'], kwargs['gateway_token']))
-        await asyncio.sleep(0.01)
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return {'physical_success': True, 'status': 200, **(self.answer or {})}
-
-
-class Plain(Gateway):
-    sends_user_token = False
-
-    def _validate_input(self, payload, config=None, **kwargs):
-        self.sent.append('gateway_token' in kwargs)
-        return True
-
-    async def _send_request(self, *args, **kwargs): return {'physical_success': True}
-
-
-class Post(BaseAgent):
     def _build_messages(self, state, ctx): return None
-    def _prepare(self, state, ctx, io_read, messages): state['seen'] = io_read.call('look', {'id': 1})
-    def _act(self, state, ctx, io_modify): return [io_modify.call('post', {'amount': 5})]
 
 
-class Posting(BaseWorkflow):
-    def _build_workflow(self, ctx): return Steps(Step('post', Post(), material=True))
-    def _generate_idempotency_key(self, state, ctx): return 'k1'
-    def _handle_error(self, error, state, ctx): state.setdefault('errors', []).append(str(error))
+class Gate(BaseGovernanceFramework):
+    stages = [ApprovalStage(required=lambda state, ctx: state.get('gate', True))]
 
 
-def flow(**extra):
-    look, post, engine = Gateway(), Gateway(material=True), Recorder()
-    claims, checkpoints = InMemoryIdempotencyStore(), InMemoryCheckpointStore()
-    config = {'tools': {'look': look, 'post': post}, 'idempotency_store': claims, 'checkpoint_store': checkpoints,
-              'observability_engine': engine, 'retry_base_backoff': 0.0, **extra}
-    return config, look, post, engine
+class ProposalGate(BaseGovernanceFramework):
+    stages = [ApprovalStage(required=lambda state, ctx: 'amount' in state)]
 
 
-def test_e2a_090_a_governed_workflow_sends_the_token_and_keeps_it_nowhere(caplog, capsys):
-    caplog.set_level(logging.DEBUG)
-    config, look, post, engine = flow()
-    with gateway_user(TOKEN, tenant_id='t1'):
-        out = Posting().execute({'tenant_id': 't1', 'requested_by': 'ann'}, config)
-    assert out['outcome'] == 'COMMITTED' and look.sent == post.sent == [('t1', TOKEN)]
-    assert out['trajectory'] and engine.spans and engine.logs and config['idempotency_store']._rec
-    kept = [out, engine.spans, engine.logs, engine.records, engine.metrics, config['idempotency_store']._rec,
-            {k: v for k, v in config.items() if isinstance(v, (str, dict))}]
-    assert TOKEN not in repr(kept) + caplog.text + ''.join(capsys.readouterr())
+def flow_of(*steps):
+    class Flow(BaseWorkflow):
+        def _build_workflow(self, ctx): return Steps(*steps)
+
+        def _generate_idempotency_key(self, state, ctx): return 'k1'
+
+        def _handle_error(self, error, state, ctx): raise error
+    return Flow()
 
 
-def test_e2a_090_without_a_token_the_call_is_refused_as_before():
-    config, look, post, engine = flow()
-    out = Posting().execute({'tenant_id': 't1'}, config)
-    assert out['failure']['error'] == 'PermissionError' and look.sent == post.sent == []
+def config_with(gate):
+    return {'llm_service': CountingLLM({}), 'governance_engine': gate, 'checkpoint_store': InMemoryCheckpointStore(),
+            'idempotency_store': InMemoryIdempotencyStore()}
 
 
-def test_e2a_090_the_token_ends_with_its_block_also_after_an_error_and_for_work_left_behind():
-    ctx = RequestContext.begin(tenant_id='t1', idempotency_key='k')
-    tool = Gateway()
-    read = ReadAccess(ctx, tools={'look': tool})
-    with pytest.raises(RuntimeError):
-        with gateway_user(TOKEN, tenant_id='t1'):
-            raise RuntimeError('x')
-    with pytest.raises(PermissionError):
-        read.call('look', {})
-
-    async def left_behind():
-        gone = asyncio.Event()
-
-        async def later():
-            await gone.wait()
-            return await read.acall('look', {})
-        with gateway_user(TOKEN, tenant_id='t1'):
-            task = asyncio.create_task(later())           # copies the context, so also the block's variable
-            await asyncio.sleep(0)
-        gone.set()
-        await task
-    with pytest.raises(PermissionError):
-        asyncio.run(left_behind())
-    assert tool.sent == []
+def approve(flow, config, checkpoint_id):
+    return flow.resume(checkpoint_id, {'approved': True, 'decided_by': 'boss'}, config, tenant_id='t1')
 
 
-def test_e2a_090_requests_at_the_same_time_keep_their_own_tokens():
-    tool = Gateway()
-
-    async def request(tenant, token):
-        read = ReadAccess(RequestContext.begin(tenant_id=tenant), tools={'look': tool})
-        with gateway_user(token, tenant_id=tenant):
-            for _ in range(3):
-                await read.acall('look', {})
-
-    async def both():
-        await asyncio.gather(request('t1', 'ann'), request('t1', 'bob'), request('t2', 'eve'))
-    asyncio.run(both())
-    assert sorted(tool.sent) == [('t1', 'ann')] * 3 + [('t1', 'bob')] * 3 + [('t2', 'eve')] * 3
-
-    seen = []
-    with gateway_user(TOKEN, tenant_id='t1'):             # another request on another thread has none
-        thread = threading.Thread(target=lambda: seen.append(Posting().execute({'tenant_id': 't1'}, flow()[0])))
-        thread.start()
-        thread.join()
-    assert seen[0]['failure']['error'] == 'PermissionError'
+def test_a_model_called_after_the_approval_cannot_choose_what_is_posted():
+    agent, config = ModelPays(), config_with(Gate())
+    flow = flow_of(Step('pay', agent, material=True))
+    paused = flow.execute({'tenant_id': 't1', 'user_id': 'asker'}, config)
+    assert paused['status'] == 'AWAITING_WEBHOOK'
+    state = approve(flow, config, paused['checkpoint_id'])
+    assert state['refusal']['code'] == 'MODEL_AFTER_APPROVAL' and state['refusal']['retryable'] is False
+    assert agent.paid == [] and config['llm_service'].count == 0
 
 
-def test_e2a_090_only_for_its_tenant_and_only_for_a_tool_that_sends_it():
-    other = RequestContext.begin(tenant_id='t2', idempotency_key='k')
-    nobody = RequestContext.begin(tenant_id=None, require_tenant=False)
-    tool, plain, post = Gateway(), Plain(), Gateway(material=True)
-    with gateway_user(TOKEN, tenant_id='t1'):
-        for ctx in (other, nobody):
-            with pytest.raises(PermissionError):
-                ReadAccess(ctx, tools={'look': tool}).call('look', {})
-        with pytest.raises(PermissionError):
-            ModifyAccess(other, tools={'post': post}).call('post', {})
-        ReadAccess(RequestContext.begin(tenant_id='t1'), tools={'look': plain}).call('look', {})
-    assert tool.sent == post.sent == [] and plain.sent == [False]
+def test_a_proposal_that_was_seen_is_posted_as_it_was_approved():
+    pay, config = Pay(), config_with(ProposalGate())
+    flow = flow_of(Step('propose', Propose()), Step('pay', pay, material=True))
+    paused = flow.execute({'tenant_id': 't1', 'user_id': 'asker'}, config)
+    seen = config['checkpoint_store'].load(paused['checkpoint_id'], config, tenant_id='t1')['state']['amount']
+    state = approve(flow, config, paused['checkpoint_id'])
+    assert state['outcome'] == 'COMMITTED' and pay.paid == [seen] and config['llm_service'].count == 1
 
 
-@pytest.mark.parametrize('answer', [{'echo': {'headers': [f'Bearer {TOKEN}'], TOKEN: 1}}, ValueError(f'illegal header {TOKEN}'),
-                                    PermissionError(f'denied for {TOKEN}'), RuntimeError(f'failed with {TOKEN}')])
-def test_e2a_090_an_answer_or_an_error_that_repeats_the_token_is_masked(answer, caplog):
-    config, look, post, engine = flow()
-    post.answer = answer
-    with gateway_user(TOKEN, tenant_id='t1'):
-        out = Posting().execute({'tenant_id': 't1'}, config)
-    assert post.sent and TOKEN not in repr([out, engine.spans, engine.logs, config['idempotency_store']._rec]) + caplog.text
+def test_an_agent_whose_act_ignores_the_answer_can_say_so():
+    class Confirms(ModelPays):
+        act_uses_model_output = False
+
+        def _act(self, state, ctx):
+            self.paid.append(state['order_amount'])
+            return [PhysicalOutcome.COMMITTED]
+
+    agent, config = Confirms(), config_with(Gate())
+    flow = flow_of(Step('pay', agent, material=True))
+    paused = flow.execute({'tenant_id': 't1', 'user_id': 'asker', 'order_amount': 7}, config)
+    assert approve(flow, config, paused['checkpoint_id'])['outcome'] == 'COMMITTED' and agent.paid == [7]
 
 
-def test_e2a_090_a_paused_workflow_does_not_store_the_token():
-    class Four(BaseGovernanceFramework):
-        stages = [ApprovalStage(lambda state, ctx: True)]
-    config, look, post, engine = flow(governance_engine=Four())
-    with gateway_user(TOKEN, tenant_id='t1'):
-        paused = Posting().execute({'tenant_id': 't1', 'requested_by': 'ann'}, config)
-    assert paused['status'] == 'AWAITING_WEBHOOK' and len(look.sent) == 1
-    assert config['checkpoint_store']._items and TOKEN not in repr([paused, config['checkpoint_store']._items])
-    with gateway_user('of-bob', tenant_id='t1'):
-        done = Posting().resume(paused['checkpoint_id'], {'approved': True, 'decided_by': 'bob'}, config, tenant_id='t1')
-    assert done['outcome'] == 'COMMITTED' and post.sent == [('t1', 'of-bob')]
+def test_without_an_approval_nothing_changes():
+    agent, config = ModelPays(), config_with(Gate())
+    state = flow_of(Step('pay', agent, material=True)).execute({'tenant_id': 't1', 'gate': False}, config)
+    assert state['outcome'] == 'COMMITTED' and agent.paid == ['100']
 
 
-@pytest.mark.parametrize('token, tenant', [('', 't1'), (None, 't1'), ('a b', 't1'), ('a\n', 't1'), (b'a', 't1'), ('a', ''), ('a', None)])
-def test_e2a_090_a_token_that_cannot_be_sent_is_refused_without_quoting_it(token, tenant):
-    with pytest.raises(ValueError, match='gateway_user') as refused:
-        with gateway_user(token, tenant_id=tenant):
-            pass
-    assert 'a b' not in str(refused.value)
+# ------------------------------------------------------------------ the context budget
+def call(*ids, text='', arguments=None):
+    return {'role': 'assistant', 'content': text,
+            'tool_calls': [{'id': i, 'name': 'lookup', 'arguments': arguments or {}} for i in ids]}
 
 
-# ------------------------------------------------------------------ the build pipeline (E2A-094, E2A-095)
-@pytest.mark.parametrize('settle, phase', [('complete', 'REJECTED_CONFLICT'), ('fail', 'FAILED_FINAL')])
-def test_e2a_094_a_claim_that_refuses_for_good_is_not_retryable(aidlc, settle, phase):  # noqa: F811
-    class Store(InMemoryIdempotencyStore):
-        def claim(self, key, config=None, **kw):          # one fingerprint for the claim that is already there
-            return super().claim(key, config, **{**kw, **({} if settle == 'complete' else {'fingerprint': None})})
-    store = Store()
-    store.claim('aidlc:pay:python:?:?', tenant_id='t', owner='o', **({'fingerprint': 'other'} if settle == 'complete' else {}))
-    if settle == 'complete':
-        store.complete('aidlc:pay:python:?:?', {}, tenant_id='t', owner='o')
-    else:
-        store.fail('aidlc:pay:python:?:?', retryable=False, tenant_id='t', owner='o')
-    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
-    static = type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
-    refused = aidlc.build(static_pipeline=static, idempotency_store=store)
-    assert refused['phase_reached'] == phase and refused['success'] is False and refused['retryable'] is False
-    assert G2C.built == 0 and refused['failed_keys'] == []
+def result(call_id, text): return {'role': 'tool', 'tool_call_id': call_id, 'content': text}
 
 
-def test_e2a_094_a_claim_that_needs_recovery_is_not_retryable(aidlc):  # noqa: F811
-    store = InMemoryIdempotencyStore()
-    store.claim('aidlc:pay:python:?:?', tenant_id='t', owner='o')
-    store.fail('aidlc:pay:python:?:?', retryable=False, outcome=PhysicalOutcome.UNKNOWN, tenant_id='t', owner='o')
-    refused = aidlc.build(static_pipeline=static_of(aidlc), idempotency_store=store)
-    assert refused['phase_reached'] == 'RECOVERY_REQUIRED' and refused['retryable'] is False and G2C.built == 0
+def fit(messages, budget): return SimulatedLLMService({})._manage_context_budget(messages, budget, None, {})
 
 
-def static_of(aidlc):
-    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
-    return type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
+def whole(messages):
+    """Every result has its call, and every call has its result."""
+    asked = [c['id'] for m in messages for c in m.get('tool_calls') or []]
+    return asked == [m['tool_call_id'] for m in messages if m['role'] == 'tool']
 
 
-def test_e2a_095_the_secret_scan_reads_the_build_and_not_the_current_folder(aidlc, tmp_path, monkeypatch):  # noqa: F811
-    leak = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n'
-    service, project, shared = tmp_path / 'service', tmp_path / 'project', tmp_path / 'common'
-    for folder in (service / 'src', project / 'src', shared):
-        folder.mkdir(parents=True)
-    (service / 'src' / 'own.py').write_text(leak)
-    monkeypatch.chdir(service)
-    checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
-    static = type('Static', (aidlc.module.AIDLCStaticPipeline,), checks)()
-
-    def build(**config):
-        G2C.answer = {'success': True, 'status': 'generated', 'generated_files': [str(project / 'src' / 'agent.py'), str(shared / 'gen.py')],
-                      'abstract_class_path': str(shared / 'base.py'), 'scaffold_result': {'success': True, 'project_root': str(project)}}
-        return aidlc.build(static_pipeline=static, fleet_replica_count=1, **config)
-    assert build()['success']
-    (project / 'src' / 'agent.py').write_text(leak)
-    (shared / 'gen.py').write_text(leak)
-    (shared / 'other_project.py').write_text(leak)        # beside this build's file, and not a part of it
-    found = build()['pipeline_report']['secret_findings']
-    assert found == [f'{project / "src" / "agent.py"}:1: aws_access_key_id', f'{shared / "gen.py"}:1: aws_access_key_id']
-    assert build(secret_scan_paths=[])['success']         # switched off
-    G2C.answer = {'success': True, 'status': 'generated'}
-    assert aidlc.build(static_pipeline=static, fleet_replica_count=1)['success']
+HISTORY = [{'role': 'system', 'content': 'rules'}, {'role': 'user', 'content': 'first ' * 40},
+           call('a', 'b'), result('a', 'R' * 800), result('b', 'ok'),
+           {'role': 'assistant', 'content': 'done'}, call('c', text='t' * 300), result('c', 'S' * 200),
+           {'role': 'user', 'content': 'next'}]
 
 
-# ------------------------------------------------------------------ documents (E2A-092)
-def test_e2a_092_the_environment_example_is_generated_from_the_registry():
-    # in a new process: other tests register keys of their own
-    made = subprocess.run([sys.executable, '-c', 'from e2a import env_example; print(env_example(), end="")'],
-                          capture_output=True, text=True, check=True).stdout
-    assert (REFERENCE / 'env.example').read_text(encoding='utf-8') == made
+@pytest.mark.parametrize('budget', range(20, 460, 7))
+def test_a_tool_call_and_its_results_are_kept_or_dropped_together(budget):
+    kept = fit(HISTORY, budget)
+    assert whole(kept) and kept[0] == HISTORY[0] and kept[-1] == HISTORY[-1]
+    assert kept == [HISTORY[0]] + HISTORY[len(HISTORY) - len(kept) + 1:]       # one recent window
+
+
+def test_the_newest_result_keeps_its_call_or_is_refused():
+    messages = [{'role': 'user', 'content': 'q' * 400}, call('a', text='t' * 800), result('a', 'R' * 400)]
+    assert fit(messages, 330) == messages[1:]
+    with pytest.raises(NFRViolationError):                  # it was a result without its call before
+        fit(messages, 150)
+
+
+def test_a_priority_on_a_result_keeps_its_call():
+    messages = [call('a', text='t' * 100), dict(result('a', 'R'), priority=1), {'role': 'user', 'content': 'x' * 400},
+                {'role': 'user', 'content': 'next'}]
+    assert fit(messages, 60) == [messages[0], messages[1], messages[3]]
+
+
+def test_the_arguments_of_a_tool_call_count():
+    service = SimulatedLLMService({})
+    assert service._estimate_tokens(call('a', arguments={'q': 'z' * 4000})) > 1000
+    assert service._estimate_tokens({'role': 'user', 'content': 'x' * 40}) == 14       # text as before
