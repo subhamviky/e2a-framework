@@ -72,7 +72,7 @@ The reference implementation is `reference/e2a_cqrs_base.py`. It imports its con
 | E2A Framework Design Document | Agentic profile; defines every shared contract this profile imports. |
 | CQRS Cloud Landing Zone (HLD) | Infrastructure view of the same profile; Sections 5 and 12 here summarise it. |
 | CQRS Implementation Playbook | Method listings and the complete scaffold source (Appendix A). |
-| E2A Master Abstraction Reference | Framework-wide class taxonomy and naming rules. |
+| E2A Master Abstraction Reference (PDF) | Framework-wide class taxonomy and naming rules. It describes v1.2; [several statements no longer hold](../README.md#the-master-abstraction-reference). |
 | `reference/smoke_test_cqrs_concurrency.py` | Executable evidence for the race tests in Section 14. |
 
 ## 2. Problem Statement and Motivation

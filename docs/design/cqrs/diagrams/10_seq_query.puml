@@ -19,7 +19,7 @@ RR --> CS : row
 CS -> CS : set(key, row, ttl) ; flight.finish(value)
 CS --> Q : row (A)
 Q --> A : output_dto_model(**row)
-CS --> Q : row (B wakes; waited ≤ min(cache_fill_timeout, deadline))
+CS --> Q : row (B wakes; waited ≤ min(cache_fill_timeout_seconds, deadline))
 Q --> B : output_dto_model(**row)
 alt follower wait times out
   CS -> CS : cache_fill_on_timeout = load | stale | raise(AdmissionTimeout)

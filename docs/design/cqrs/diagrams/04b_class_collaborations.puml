@@ -1,5 +1,6 @@
 @startuml
 !include ../../common/style.puml
+set separator none
 title Collaborations — what each CQRS class depends on (injected through config)
 hide members
 abstract class BaseValidationService <<Tier 1>>

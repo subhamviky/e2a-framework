@@ -424,7 +424,9 @@ Fixed: the missing `a2c_concurrency` module; `DeveloperPlatformWorkflow` constru
 
 ### 15.1 The family today
 
-Table 10 is the state at v1.2. **Table 11 — The releases that belong together (29 December 2026)**
+Table 10 is the state at v1.2.
+
+**Table 11 — The releases that belong together (29 December 2026)**
 
 | Package | Version | Pins |
 |---|---|---|
@@ -446,7 +448,7 @@ The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier com
 | An approval can end (`approval_ttl_seconds`), and a decision can carry a reason | E2A core | Every checkpoint store: `decide()` accepts `decision_reason` |
 | The user's own token reaches a gateway tool through `gateway_user()`, and only a tool that declares `sends_user_token = True` (v1.28.0) | E2A core | The gateway tools of managed providers with `require_user`; the application opens the block |
 
-These three are in Python. e2a-java has no conversation store and no `resume()`, and does not refuse a model step in an agent that posts after an approval, so keep the model out of that agent.
+These four are in Python. e2a-java has no conversation store and no `resume()`, and does not refuse a model step in an agent that posts after an approval, so keep the model out of that agent.
 
 ## Appendix A. Glossary
 

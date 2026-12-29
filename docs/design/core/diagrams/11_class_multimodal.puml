@@ -10,12 +10,13 @@ class MultiAgentOrchestratorWorkflow {
   +min_confidence : float = 0.85
   +agent_registry : Dict[str, agent]
   +fallback_agent : FallbackAgent
-  #_build_workflow() : CompiledStateGraph
+  #_build_workflow() : Steps  (one Route)
   #_validate_workflow(workflow) : bool
   #_get_agent(intent, **kw)
   #_requires_idempotency_claim(state) : bool
   #_generate_idempotency_key(state) : str
-  #_classify_intent_node / _route_intent / _agent_node / _fallback_node
+  #_handle_error(error, state)
+  #_classify_intent_node(state)
 }
 class RAGAgent {
   +rag_pipeline

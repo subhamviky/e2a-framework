@@ -28,9 +28,23 @@ The P0, G2C and A2C documents are in the `a2c-framework` repository under `docs/
 | financial-settlement-platform | [Settlement design](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/SETTLEMENT_PLATFORM_DESIGN.md) · [PDF](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/Settlement_Platform_Design_Document.pdf) | Double-entry ledger, outbox, saga compensation |
 | payment-reconciliation-engine | [Reconciliation design](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/RECONCILIATION_DESIGN.md) · [PDF](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/Reconciliation_Design_Document.pdf) | Deterministic matching and replay-safe resolution |
 
-The Markdown is current (v1.28.0). The PDFs, and some of the diagram images, were not rebuilt for this release and still show v1.27.0 or earlier. The diagram sources (`.puml`, `.dot`) are current.
+The Markdown, the diagrams and the PDFs show v1.28.0.
 
-All four were read against the code of v1.28.0. Their numbered sections keep the structure of v1.2.0, and a change stands where it applies, with its release; the core document's Section 15 summarises v1.2 and what came after. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline. Render with `dot -Tpng -Gdpi=220 diagrams/<name>.dot -o images/<name>.png` and `java -jar plantuml.jar -tpng -o ../images diagrams/<name>.puml`.
+All four were read against the code of v1.28.0. Their numbered sections keep the structure of v1.2.0, and a change stands where it applies, with its release; the core document's Section 15 summarises v1.2 and what came after. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline.
+
+## Build the diagrams and PDFs
+
+[`tools/build_docs.py`](../../tools/build_docs.py) builds every image from its `.dot` or `.puml` file, and every PDF from the present Markdown. [`docs/pdfs.json`](../pdfs.json) lists the PDFs and their sources. From the repository root:
+
+```bash
+export PLANTUML_JAR=/path/to/plantuml.jar
+python tools/build_docs.py .            # images, then PDFs; --diagrams or --pdfs for one of them
+python tools/build_docs.py . --check    # fails when a PDF lacks text of its Markdown
+```
+
+It needs pandoc, Graphviz, Java with PlantUML, poppler (`pdfinfo`, `pdftotext`), and `pip install playwright beautifulsoup4` with `playwright install chromium`. A document with Mermaid diagrams also needs `MERMAID_JS=/path/to/mermaid.min.js`. The first argument can be the folder of another repository that has a `docs/pdfs.json`.
+
+Do not edit an image or a PDF by hand: change its source and build again.
 
 The Python files in `reference/` (the `e2a` package) remain the reference for line-level detail.
 
@@ -42,9 +56,26 @@ Use the [adaptive compatibility and rollout guide](../adaptive-compatibility.md)
 [capability contracts](../capability-declarations.md), [adaptive roadmap](../adaptive-orchestration-roadmap.md)
 and [implementation playbook](../IMPLEMENTATION_PLAYBOOK.md) alongside the HLD
 and LLD below. These maintained guides cover additions after the original design
-exports. The Master Abstraction Reference and versioned HLD/LLD PDFs are
-architecture snapshots. Their original design decisions and version context
-remain useful. Consult current release guidance before selecting an API or pin.
+exports. Consult current release guidance before selecting an API or pin.
+
+### The Master Abstraction Reference
+
+[E2A_Master_Abstraction_Reference.pdf](../E2A_Master_Abstraction_Reference.pdf) describes **v1.2**, and most of its class listings are in the older v1.1 style. It was converted from a Word file that is not in this repository, so it is not rebuilt. Its principles, the concurrency ports (Section 6.5) and the choice of a concurrency control (Section 6.6) still help. These statements are wrong for v1.28.0:
+
+| The PDF says | v1.28.0 | Read instead |
+|---|---|---|
+| `BaseWorkflow` builds a LangGraph graph; `_route_intent` chooses one agent | `_build_workflow` returns `Steps` with `Step` and `Route`. The core does not use LangGraph | [Core design, Section 15](core/E2A_FRAMEWORK_DESIGN.md#15-what-v12-changes) |
+| Agents are built with `(config, state)`; hooks are `_build_messages(state)` and so on | No such constructor. Hooks declare `state`, `ctx`, `io_read`, `io_modify`; `_prepare`, `_act` and `_confirm` are missing in the PDF. The v1.1 hooks were removed in v1.3 | [Playbook, Section 2.20](../IMPLEMENTATION_PLAYBOOK.md) |
+| `approved_agents`, `approved_models`, `approved_tools` and `approved_workflows` block what they do not list | The core does not read them, so they protect nothing. Use `tool_policy` and `allowed_tools` | [Configuration reference](../config_reference.md) |
+| `max_tokens` stops a run | The core does not read it. Use `max_token_budget` with `TokenBudgetStage`, and `max_output_tokens` | [Configuration reference](../config_reference.md) |
+| A slow agent, tool or `retrieve()` raises `NFRViolationError` | A slow agent run is recorded in `state['slo_breached']`. Tools and `retrieve()` have no such check; `timeout` and the deadline bound a tool call | [Configuration reference](../config_reference.md) |
+| `retrieve(text=, doc_id=, metadata=)` also indexes, and generates an answer | `BaseIndexingPipeline.ingest()` indexes. `retrieve()` only searches and refuses unknown arguments | [Core design, Section 8](core/E2A_FRAMEWORK_DESIGN.md#8-low-level-design--class-contracts) |
+| The class switches `idempotency` and `async_mode` | They do not exist. `_requires_idempotency_claim` and a `material` step decide about the claim | [Core design, Section 15](core/E2A_FRAMEWORK_DESIGN.md#15-what-v12-changes) |
+| The four foundation classes share no code and have hooks such as `_define_network` | `run_pipeline`, `provision_landing_zone`, `record_telemetry` and `enforce_governance_gate` are implemented, with other hooks | [Core design, Section 8](core/E2A_FRAMEWORK_DESIGN.md#8-low-level-design--class-contracts) |
+| Conformance rule R2 is a warning | R2 is an error since v1.3; R4 and D1 were added | [`conformance.py`](../../reference/e2a/conformance.py) |
+| `min_faithfulness`, `embed_model` and `reranker_model` are settings | `faithfulness_threshold` and `embedding_model`; a reranker is bound as an object | [Configuration reference](../config_reference.md) |
+
+It does not contain what came later: governance stages, checkpoints, provider profiles, evaluation, conversations and capabilities.
 
 ### Current abstraction responsibilities
 

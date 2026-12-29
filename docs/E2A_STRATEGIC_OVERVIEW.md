@@ -16,12 +16,12 @@ E2A is the governed bridge between the two. It treats a model call as a rate-lim
 
 ---
 
-## 2. What you get — eight capabilities
+## 2. What you get — nine capabilities
 
 | Capability | In one line | Where it is specified |
 | :--- | :--- | :--- |
-| **Governed entry points** (v1.2; was "single public entry point") | Callers reach a class only through its public methods, one per genuine capability: usually one (`validate`, `run`, `execute`, `retrieve`, `serve`, `ingest`, `process_inference`), sometimes two or three (`execute` + `resume`, `retrieve` + `evaluate_answer`); everything else is protected or private. Checked by `python -m e2a.conformance` (rules R1–R3). | [Implementation Playbook §2](IMPLEMENTATION_PLAYBOOK.md) |
-| **Layered (fractal) abstraction** | Level 0 immutable scaffold → Level 1 domain/industry rules → Level 2 vendor and cloud adapters → Level 3 business-logic leaf classes that override only protected hooks. | [Master Abstraction Reference](E2A_Master_Abstraction_Reference.pdf) |
+| **Governed entry points** (v1.2; was "single public entry point") | Callers reach a class only through its public methods, one per genuine capability: usually one (`validate`, `run`, `execute`, `retrieve`, `serve`, `ingest`, `process_inference`), sometimes two or three (`execute` + `resume`, `retrieve` + `evaluate_answer`); everything else is protected or private. Checked by `python -m e2a.conformance` (rules R1–R4 and D1). | [Implementation Playbook §2](IMPLEMENTATION_PLAYBOOK.md) |
+| **Layered (fractal) abstraction** | Level 0 immutable scaffold → Level 1 domain/industry rules → Level 2 vendor and cloud adapters → Level 3 business-logic leaf classes that override only protected hooks. | [Framework design, Section 7](design/core/E2A_FRAMEWORK_DESIGN.md#7-low-level-design--class-model) · [Master Abstraction Reference](E2A_Master_Abstraction_Reference.pdf) (v1.2, [partly outdated](design/README.md#the-master-abstraction-reference)) |
 | **Decoupled inference service** | `BaseLLMAgentService` is the one shared owner of model concurrency: a bounded tenant-and-pod permit, then RPM/TPM quota (refunded on failure), then the upstream call under the request deadline — so one tenant's burst is rejected early instead of starving others. It also owns context budget, caching hooks and stream DLP; subclasses implement only vendor wire transport. | [Playbook §2.18](IMPLEMENTATION_PLAYBOOK.md) |
 | **Concurrency & overload** | Every shared-resource risk — duplicates, lost updates, stale owners, saturation, orphaned work — has one named owner: atomic idempotency claim, conditional commit, lease with fencing, bounded admission, per-dependency bulkhead, retry budget. | [Playbook §2.19](IMPLEMENTATION_PLAYBOOK.md) · [config-reference](config_reference.md) |
 | **One central configuration registry** | Every key and environment variable declared once (`E2A_CONFIG`) and resolved by one function: kwargs › config › environment › default. | [Playbook §5](IMPLEMENTATION_PLAYBOOK.md) · [config-reference](config_reference.md) |

@@ -65,11 +65,11 @@ By aligning object-oriented access boundaries directly with infrastructure secur
 
 To promote consistent observability and clear system behavior, each service profile in E2A exposes exactly **one public orchestrator method**:
 * `BaseValidationService.validate()`
-* `BasePipeline.runPipeline()` (marked `final`)
+* `BasePipeline.run_pipeline()`
 * `BaseCommandService.mutate()`
 * `BaseQueryService.fetch()`
 * `BaseWorkflow.execute()`
-* `BaseMCPServer.handleCall()`
+* `BaseMCPServer.serve()`
 
 By channeling requests through a unified front door, cross-cutting concerns—such as distributed tracing, entry validation, telemetry emission, and exception normalization—are centralized and uniformly applied across the entire estate.
 
@@ -209,7 +209,7 @@ Once the prototype demonstrates functional success, engineers harvest the operat
 ### Stage 3: Ingestion into the E2A Framework
 The harvested metadata and SDK calls are placed directly into the protected hooks of the E2A framework:
 * **The Public Contract Remains Clean:** Callers interact with standardized public methods (`run()`, `execute()`, `mutate()`, `fetch()`).
-* **The Cloud Logic Runs in Protected Hooks:** Native SDK invocations execute inside protected methods (`_execute_model_call()`, `executeTransfer()`), fully enclosed by the framework's standard lifecycle.
+* **The Cloud Logic Runs in Protected Hooks:** Native SDK invocations execute inside protected methods (`_dispatch_upstream_call()`, `_execute_business_logic()`), fully enclosed by the framework's standard lifecycle.
 * **Immediate Enterprise Compliance:** The prototype logic immediately gains pre-compute validation, uniform W3C correlation tracing, automated idempotency tracking, and immutable audit logging.
 
 ### Multi-Cloud Heterogeneous Integration

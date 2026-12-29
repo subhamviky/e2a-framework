@@ -1,0 +1,61 @@
+{
+  "repository": "subhamviky/e2a-framework",
+  "author": "Subham Gupta",
+  "pdfs": [
+    {
+      "pdf": "docs/design/core/E2A_Framework_Design_Document.pdf",
+      "sources": [
+        "docs/design/core/E2A_FRAMEWORK_DESIGN.md"
+      ]
+    },
+    {
+      "pdf": "docs/design/cqrs/E2A_CQRS_Design_Document.pdf",
+      "sources": [
+        "docs/design/cqrs/E2A_CQRS_DESIGN.md"
+      ]
+    },
+    {
+      "pdf": "docs/design/aidlc/E2A_AIDLC_Design_Document.pdf",
+      "sources": [
+        "docs/design/aidlc/E2A_AIDLC_DESIGN.md"
+      ]
+    },
+    {
+      "pdf": "docs/design/system/E2A_Family_System_Design_Document.pdf",
+      "sources": [
+        "docs/design/system/E2A_FAMILY_SYSTEM_DESIGN.md"
+      ]
+    },
+    {
+      "pdf": "docs/engineering/E2A_Framework_Engineering_Records.pdf",
+      "title": "E2A Framework Engineering Records",
+      "sources": [
+        "docs/engineering/README.md",
+        "docs/engineering/adr/README.md",
+        "docs/engineering/adr/0001-probabilistic-intelligence-may-propose.md",
+        "docs/engineering/adr/0002-governance-is-set-stages-with-typed-refusals.md",
+        "docs/engineering/adr/0003-hooks-declare-parameters-they-need-v1-2.md",
+        "docs/engineering/adr/0004-ports-adapters-every-adapter-passes-port.md",
+        "docs/engineering/adr/0005-fallback-ends-workflow-agent-whose-later-steps.md",
+        "docs/engineering/adr/0006-claim-is-left-progress-when-baseexception.md",
+        "docs/engineering/adr/0007-identity-is-read-at-ingress-per-cloud-with.md",
+        "docs/engineering/adr/0008-one-retry-rule-is-retryable.md",
+        "docs/engineering/adr/0009-one-evaluation-shape-evaloutcome.md",
+        "docs/engineering/adr/0010-managed-providers-live-separate-repository.md",
+        "docs/engineering/adr/0011-e2a-java-is-versioned-equal-e2a-tag.md",
+        "docs/engineering/adr/0012-conformance-rules-governed-entry-points-are.md",
+        "docs/engineering/adr/0013-share-paged-index-and-profile-bootstrap-by-composition.md",
+        "docs/engineering/adr/0014-reusability-no-change-decisions.md",
+        "docs/engineering/adr/0015-a-chat-turn-is-reserved-and-stored-whole.md",
+        "docs/engineering/security/data-handling.md",
+        "docs/engineering/security/threat-model.md",
+        "docs/engineering/operations/release-process.md",
+        "docs/engineering/operations/support-and-vulnerabilities.md",
+        "docs/engineering/testing/test-strategy.md",
+        "docs/engineering/product/solution-overview.md",
+        "docs/engineering/product/requirements-and-user-stories.md",
+        "docs/engineering/product/onboarding.md"
+      ]
+    }
+  ]
+}

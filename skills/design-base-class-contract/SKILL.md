@@ -33,7 +33,7 @@ description: Design or review a base class and its subclasses so the base owns t
 ## References
 - [Governed entry point and the core runtime contracts](../../README.md#8-core-runtime-contracts) and [one governed public lifecycle entry point](../../README.md#43-one-governed-public-lifecycle-entry-point)
 - [Explicit, request-scoped execution context](../../README.md#44-explicit-request-scoped-execution-context)
-- The conformance rules (R1 to R3, D1): [`reference/e2a/conformance.py`](../../reference/e2a/conformance.py)
+- The conformance rules (R1 to R4, D1): [`reference/e2a/conformance.py`](../../reference/e2a/conformance.py)
 - Hook parameters and the old-signature refusal: [`reference/e2a/_contract.py`](../../reference/e2a/_contract.py) and the lifecycle in [`reference/e2a/agents.py`](../../reference/e2a/agents.py)
 - [Framework design document](../../docs/design/core/E2A_FRAMEWORK_DESIGN.md)
 - [Invariants across runtimes](../../docs/architecture-journey/01-invariants-across-runtimes.md)
