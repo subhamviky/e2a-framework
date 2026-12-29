@@ -10,7 +10,7 @@ abstract class BaseLLMAgentService <<Tier 2b>> {
   +stats : dict
   ..public (async)..
   +process_inference(messages, config, correlation_id, io_config,\n  idempotency_key, tenant_id, message_log, failed_keys, deadline, **kw) : dict
-  +process_inference_stream(... same ...) : AsyncGenerator[str]
+  +process_inference_stream(... same ...,\n  include_result=False) : AsyncGenerator
   +drain(timeout=None, config=None) : bool
   +ready : bool «property»
   +inflight : int «property»
@@ -22,11 +22,14 @@ abstract class BaseLLMAgentService <<Tier 2b>> {
   #_check_semantic_cache(...) «async» / _store_semantic_cache(...) «async»
   #_acquire_shared_quota(...) «async» / _release_shared_quota(...) «async»
   #_format_and_validate_output(raw, response_schema, model_id, ...) : dict
-  #_redact_sensitive(text) : (str, int)
+  #_redact_sensitive(text) / _redact_structured(value) : (value, int)
+  #_classify_error(error) : ErrorClass
+  #_record_telemetry(attributes, config)
   #_handle_error(error, messages, config, **kw)
   #_resolve_param(key, config, kwargs)
   #_emit_metric(kind, name, value, dimensions)
   ..private — framework-owned..
+  -__route(...) «async»  (model_routes)
   -__sanitize_prompts(messages)
   -__concurrency_permit(tenant_id, config, kw, deadline) «async ctx»
   -__admit_quota(tokens, tenant_id, config, kw, deadline) «async»

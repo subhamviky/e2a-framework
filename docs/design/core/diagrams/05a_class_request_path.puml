@@ -8,11 +8,12 @@ abstract class "_PropagationMixin" as PM <<mixin>> {
 }
 abstract class BaseWorkflow <<Tier 2 · origin of propagation>> {
   +execute(state, config=None, **kw) : dict
-  #{abstract} _build_workflow(config, **kw)
-  #{abstract} _validate_workflow(workflow, config, **kw) : bool
-  #{abstract} _get_agent(intent, config, **kw) : BaseAgent
-  #{abstract} _generate_idempotency_key(state, config, **kw) : str
-  #{abstract} _handle_error(error, state, config, **kw)
+  +resume(checkpoint_id, decision, config, tenant_id, **kw) : dict
+  #{abstract} _build_workflow(ctx) : Steps
+  #{abstract} _generate_idempotency_key(state, ctx) : str
+  #{abstract} _handle_error(error, state, ctx)
+  #_validate_workflow() / _get_agent()  (graph form)
+  #_authorize_decision(checkpoint, decision, ctx) : bool
   #_requires_idempotency_claim(state, config, **kw) : bool
   #_request_fingerprint(state, config, **kw) : str
   #_replayable_result(state, config, **kw) : dict
@@ -20,11 +21,14 @@ abstract class BaseWorkflow <<Tier 2 · origin of propagation>> {
 }
 abstract class BaseAgent <<Tier 2 · agent>> {
   +run(state, config, correlation_id, io_config,\n  idempotency_key, tenant_id, message_log,\n  failed_keys, **kw) : dict
-  #{abstract} _build_messages(state, config, **kw)
-  #{abstract} _apply_policy(state, config, **kw)
-  #{abstract} _evaluate_output(response, state, config, **kw) : float
-  #{abstract} _fallback(state, config, **kw)
-  #{abstract} _handle_error(error, state, config, **kw)
+  #{abstract} _build_messages(state, ctx, messages)
+  #_prepare(state, ctx, io_read, messages)
+  #_apply_policy(state, ctx)
+  #_evaluate_output(response, state, ctx, messages) : float
+  #_fallback(state, ctx, messages)
+  #_act(state, ctx, io_modify, messages, failed_keys)
+  #_confirm(state, ctx, io_read, outcomes, messages)
+  #_handle_error(error, state, ctx, messages, failed_keys)
 }
 abstract class LLMOnlyAgent <<Tier 2 · peer of BaseAgent>> {
   +run(state, config, ...propagation, **kw) : dict
@@ -45,7 +49,7 @@ PM <|-- BaseWorkflow
 PM <|-- BaseAgent
 PM <|-- LLMOnlyAgent
 PM <|-- BaseLLMAgentService
-BaseWorkflow --> BaseAgent : _get_agent() → run()
+BaseWorkflow --> BaseAgent : Steps / _get_agent() → run()
 BaseWorkflow ..> LLMOnlyAgent : same run() contract\n(duck-typed)
 BaseAgent ..> BaseLLMAgentService : _infer()\nconfig['llm_service']
 LLMOnlyAgent ..> BaseLLMAgentService : _infer()

@@ -1,7 +1,7 @@
 @startuml
 !include ../../common/style.puml
 title Tool call — MCP-first routing, resilience and typed physical outcome
-participant "Agent._apply_policy" as A
+participant "Agent._act" as A
 participant "_resolve_tool_call()" as RT
 participant "BaseToolService\n(Rest | MCP)" as T
 participant "ResiliencePolicy" as R
@@ -15,7 +15,7 @@ else
 end
 T -> T : _validate_input() else ValueError
 T -> T : _commit_gate(key)\nelse {status: blocked}
-T -> T : get_endpoint();\n_build_payload()
+T -> T : _get_endpoint();\n_build_payload()
 T -> R : call(attempt, deadline,\nretries if replay-safe)
 R -> R : circuit? bulkhead?
 R -> D : _send_request()

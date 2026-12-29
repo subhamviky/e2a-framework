@@ -5,15 +5,17 @@ digraph G {
   s [label="owned claim; outcome = _physical_outcome(state)", fillcolor="#DCE8F5"];
   d1 [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="dehydrated?"];
   d2 [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="outcome ==\nUNKNOWN?"];
+  dc [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="anything COMMITTED\nin the run?"];
   d3 [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="failed_keys\nnot empty?"];
-  d4 [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="workflow-level error in\n_DETERMINISTIC_ERRORS?"];
-  a1 [label="fail(retryable=True)\nclaimable on resume"];
+  d4 [shape=diamond, fillcolor="#E6F4F5", color="#0F7C8C", label="can the same request pass again?\nis_retryable(error), or state['failure']"];
+  a1 [label="fail(retryable=True)\nclaimable on resume\n(after an effect: UNKNOWN,\nonly resume() goes on)"];
   a2 [label="fail(retryable=False, outcome=UNKNOWN)\nparked for reconciler"];
   a3 [label="fail(retryable=False) → FAILED_FINAL"];
   a4 [label="fail(retryable=True) → FAILED_RETRYABLE"];
   a5 [label="complete(key, _replayable_result)\nresponse · outcome · cumulative_tokens_used", fillcolor="#E3F1E3", color="#3B7D3B"];
   dlq [label="_send_to_dlq(failed_keys)", fillcolor="#FBE9E7", color="#C0504D"];
-  s -> d1; d1 -> a1 [label=" yes"]; d1 -> d2 [label=" no"]; d2 -> a2 [label=" yes"]; d2 -> d3 [label=" no"];
-  d3 -> a5 [label=" no"]; d3 -> d4 [label=" yes"]; d4 -> a3 [label=" yes"]; d4 -> a4 [label=" no (incl. errors caught\n inside the agent)"];
+  s -> d1; d1 -> a1 [label=" yes"]; d1 -> d2 [label=" no"]; d2 -> a2 [label=" yes"]; d2 -> dc [label=" no"];
+  dc -> a5 [label=" yes, whatever else failed"]; dc -> d3 [label=" no"];
+  d3 -> a5 [label=" no"]; d3 -> d4 [label=" yes"]; d4 -> a3 [label=" no"]; d4 -> a4 [label=" yes"];
   a3 -> dlq; a4 -> dlq; a2 -> dlq [style=dashed, label=" if failed_keys"];
 }

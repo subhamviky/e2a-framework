@@ -12,14 +12,13 @@ alt idempotency_store bound AND _requires_idempotency_claim()
   W -> IS : claim(key, tenant_id, owner=correlation_id,\nfingerprint, lease_seconds, ttl_seconds)
   alt not CLAIMED
     IS --> W : REPLAY | IN_PROGRESS | CONFLICT |\nRECOVERY_REQUIRED | FAILED_FINAL
-    W -> W : short-circuit: status, replayed response,\nflush logs locally
+    W -> W : short-circuit: status, replayed response,\nrecord_telemetry (else flush logs locally)
     W --> C : state
   end
 end
 group try
-  W -> W : workflow = _build_workflow()
-  W -> W : _validate_workflow(workflow) else ValueError
-  W -> W : agent = _get_agent(state['intent'])
+  W -> W : workflow = _build_workflow()\nSteps → Figure 22 (the claim comes later,\nbefore the first material step)
+  W -> W : graph form: _validate_workflow() else ValueError;\nagent = _get_agent(state['intent'])
   W -> A : run(state, config, correlation_id, io_config,\nidempotency_key, tenant_id, message_log,\nfailed_keys, deadline, **kw)
   A --> W : state (+ response, cumulative_tokens_used)
 end

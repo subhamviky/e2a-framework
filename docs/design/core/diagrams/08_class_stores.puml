@@ -23,6 +23,11 @@ abstract class BaseDistributedLock <<port>> {
   +renew(handle, ttl_seconds, config, **kw) : bool
   +release(handle, config, **kw)
 }
+abstract class BaseCheckpointStore <<port>> {
+  +save(checkpoint, config, **kw)
+  +load(checkpoint_id, config, **kw)
+  +decide(checkpoint_id, status, decided_by, config, **kw) : bool
+}
 class LeaseHandle <<dataclass>> {
   +key : str
   +owner_token : str
@@ -33,11 +38,14 @@ class InMemoryIdempotencyStore <<test double>>
 class InMemoryTransactionalStore <<test double>>
 class InMemoryCacheStore <<test double>>
 class InMemoryLease <<test double>>
+class InMemoryCheckpointStore <<test double>>
 BaseIdempotencyStore <|-- InMemoryIdempotencyStore
 BaseTransactionalStore <|-- InMemoryTransactionalStore
 BaseCacheStore <|-- InMemoryCacheStore
 BaseDistributedLock <|-- InMemoryLease
+BaseCheckpointStore <|-- InMemoryCheckpointStore
 BaseDistributedLock ..> LeaseHandle
 InMemoryIdempotencyStore -[hidden]down- BaseTransactionalStore
 InMemoryCacheStore -[hidden]down- BaseDistributedLock
+InMemoryLease -[hidden]down- BaseCheckpointStore
 @enduml
