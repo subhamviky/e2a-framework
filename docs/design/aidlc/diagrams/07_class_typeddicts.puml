@@ -33,6 +33,7 @@ class AIDLCPipelineResult <<TypedDict>> {
   retryable : bool
   failure : dict  «error, retryable»
   compensation : dict  «phase_compensated, actions»
+  files_may_remain : List[str]  «not deleted»
 }
 class PipelineStateRecord <<TypedDict>> {
   correlation_id : str

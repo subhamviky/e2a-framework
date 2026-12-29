@@ -157,6 +157,7 @@ E2A_CONFIG: Dict[str, ConfigKey] = {c.key: c for c in [
     _k('governance_engine', None, None, str, 'Engines (object references)', 'BaseAgent.run() — BaseGovernanceFramework instance'),
     _k('llm_service', None, None, str, 'Engines (object references)', 'BaseAgent / LLMOnlyAgent _infer() — the bound BaseLLMAgentService (required)'),
     _k('max_token_budget', None, float('inf'), float, 'Engines (object references)', 'BaseGovernanceFramework.__enforce_token_budget() — io_config key'),
+    _k('max_requests_per_window', None, None, float, 'Governance', "CQRS BaseGovernanceFramework — a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window"),
     # -- Validation --
     _k('schema_registry', 'VALIDATION_SCHEMA_REGISTRY_PATH', {}, _to_json_map, 'Validation', 'not read by core (E2A-092): for your own validators; core takes validator_registry'),
     _k('strict_mode', 'VALIDATION_STRICT_MODE', True, _to_bool, 'Validation', 'BaseValidationService.validate()'),

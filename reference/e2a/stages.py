@@ -193,6 +193,24 @@ def redact_text(text: str, rules: Sequence[Redaction]) -> Tuple[str, List[str]]:
     return text, found
 
 
+def _mask_nested(value: Any, mask: Callable[[str], Tuple[str, int]]) -> Tuple[Any, int]:
+    """mask(text) -> (text, count) on every text in a parsed value, at any depth. Field names, numbers and the
+    structure stay. Returns a masked copy and the sum of the counts."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, dict):
+        done = {k: _mask_nested(v, mask) for k, v in value.items()}
+        return {k: v for k, (v, _) in done.items()}, sum(n for _, n in done.values())
+    if type(value) in (list, tuple):
+        items = [_mask_nested(v, mask) for v in value]
+        return type(value)(v for v, _ in items), sum(n for _, n in items)
+    return value, 0
+
+
+# What a model answered: the text, and the same content parsed, with the errors that quote it
+_ANSWER_FIELDS = ('text', 'structured_output', 'schema_errors')
+
+
 # Single words by nature: who asks, which request it is, how it stands. One with spaces is checked as text
 _IDENTIFIERS = frozenset({'tenant_id', 'user_id', 'requested_by', 'approved_by', 'correlation_id', 'idempotency_key',
                           'checkpoint_id', 'trace_context', 'status', 'idempotency_status', 'evaluation', 'outcome'})
@@ -304,20 +322,24 @@ class FirewallStage(IngressStage):
 
 
 class RedactionStage(EgressStage):
-    """Masks sensitive data in the response's text fields before the caller sees it."""
+    """Masks sensitive data in the response before the caller sees it: in `text` and, since v1.28.0 (E2A-098), in
+    every text of `structured_output` and `schema_errors`, nested ones too. `fields` names other fields."""
     name = 'redaction'
 
-    def __init__(self, redactions: Sequence[Redaction] = (), fields: Sequence[str] = ('text',)) -> None:
+    def __init__(self, redactions: Sequence[Redaction] = (), fields: Sequence[str] = _ANSWER_FIELDS) -> None:
         self.redactions, self.fields = list(redactions), tuple(fields)
 
     def redact(self, response, state, ctx, messages):
-        """Mask the response: its text fields when it is a dict, or the whole text."""
+        """Mask the response: its named fields when it is a dict, or the whole text."""
+        def mask(text):
+            masked, kinds = redact_text(text, self.redactions)
+            return masked, len(kinds)
         if isinstance(response, dict):
             for field in self.fields:
-                if isinstance(response.get(field), str):
-                    response[field], _ = redact_text(response[field], self.redactions)
+                if field in response:
+                    response[field], _ = _mask_nested(response[field], mask)
         elif isinstance(response, str):
-            response, _ = redact_text(response, self.redactions)
+            response, _ = mask(response)
         return response
 
 
@@ -420,24 +442,29 @@ class ManagedGuardrailStage(IngressStage):
 
 
 class ManagedGuardrailEgressStage(EgressStage):
-    """v1.6.1: the same classifier on the way out (the response text). A blocked response is
-    FirewallRefusal; a sanitized one replaces the text. Shares the subclass's _screen by
-    composition: pass the ingress stage; its public screen_text() is used."""
+    """v1.6.1: the same classifier on the way out: the response text and, since v1.28.0
+    (E2A-098), every text of `structured_output` and `schema_errors`. Each different text is one
+    call of the classifier. `fields` names other fields. A blocked response is FirewallRefusal; a
+    sanitized text replaces the original. Shares the subclass's _screen by composition: pass the
+    ingress stage; its public screen_text() is used."""
     name = 'managed_guardrail_egress'
     capabilities = frozenset({'guardrails'})
 
-    def __init__(self, screen: ManagedGuardrailStage, fields: Sequence[str] = ('text',)) -> None:
+    def __init__(self, screen: ManagedGuardrailStage, fields: Sequence[str] = _ANSWER_FIELDS) -> None:
         self.screen, self.fields = screen, tuple(fields)
 
     def redact(self, response, state, ctx, messages):
         """Screen the text of the response. A blocked one raises FirewallRefusal; a masked one replaces it."""
-        def one(text):
-            return self.screen.screen_text(text, ctx, messages)
-        if isinstance(response, str):
-            return one(response)
-        if isinstance(response, dict):
-            for f in self.fields:
-                if isinstance(response.get(f), str) and response[f]:
-                    response[f] = one(response[f])
-        return response
+        seen = {}
 
+        def one(text):
+            if text and text not in seen:
+                seen[text] = self.screen.screen_text(text, ctx, messages)
+            return seen.get(text, text), 0
+        if isinstance(response, str):
+            return one(response)[0]
+        if isinstance(response, dict):
+            for field in self.fields:
+                if field in response:
+                    response[field], _ = _mask_nested(response[field], one)
+        return response

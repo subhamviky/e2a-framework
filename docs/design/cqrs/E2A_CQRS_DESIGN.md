@@ -323,7 +323,7 @@ Inside `execute()` these are bundled into a `common` dict and passed as keyword 
 | `requires_manual_approval` | R | Asks for an approval in the governance gate. The policy asks through `_requires_approval()`; the request cannot decline that (v1.22.0). |
 | `approval_granted`, `approved_by`, `checkpoint_id`, `decision_reason` | — | Removed from every incoming request: only `resume()` approves (v1.22.0). |
 | `pending_external_call` | R | Triggers `_verify_sandbox_profile()`. |
-| `cumulative_requests_in_window` | R | Current tenant usage compared against `io_config['max_requests_per_window']`. |
+| `cumulative_requests_in_window` | R | Current tenant usage compared against `max_requests_per_window`. The edge (T0/T1) counts and owns the window, and must overwrite a value that a client sends (O-5). |
 | `outcome` | R | A `PhysicalOutcome`; `UNKNOWN` parks the claim. |
 | `result` | R | Included in the replayable result. |
 | `requested_by`, `user_id` | R | The requester, for the four-eyes check of `resume()`. |
@@ -351,7 +351,7 @@ Inside `execute()` these are bundled into a `common` dict and passed as keyword 
 
 ### 6.4 Configuration keys
 
-All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from the central registry (`e2a/config.py`, re-exported by `e2a_base`). This profile adds no keys of its own; its one profile-specific default is `max_latency` = 1.0 s under scope `CQRS`.
+All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from the central registry (`e2a/config.py`, re-exported by `e2a_base`). Its own key is `max_requests_per_window` (registered in v1.28.0); its one profile-specific default is `max_latency` = 1.0 s under scope `CQRS`.
 
 **Table 15 — Configuration consumed by the CQRS path**
 
@@ -359,6 +359,7 @@ All keys resolve through `resolve_config(key, config, kwargs, scope=None)` from 
 |---|---|---|
 | `observability_engine` | — | `execute()` `finally`; absent → local structured logging. |
 | `governance_engine` | — | `execute()`; absent → gate skipped (fail-open — bind in production). |
+| `max_requests_per_window` | none | Tenant request quota in the governance gate (enforced since v1.28.0). |
 | `idempotency_store` | — | `execute()` claim; absent → no claim (bind in production). |
 | `checkpoint_store` | — | A paused command and `resume()`; absent → a warning, and the command cannot be resumed (v1.22.0). |
 | `approval_ttl_seconds` | none | How long a paused command can be decided (v1.27.0). |
@@ -557,7 +558,7 @@ Each contract card lists the class's purpose, its collaborators and invariants, 
 |---|---|---|---|
 | `enforce_governance_gate` | entry | `(state, io_config, config=None, **kwargs) → dict` | Order: quota → dehydration (if `requires_manual_approval` or `_requires_approval()`, and this is not a run that `resume()` approved) → sandbox check (if `pending_external_call`) → semantic firewall. Returns the sanitised state. |
 | `_requires_approval` | default (v1.22.0) | `(state, config, **kwargs) → bool` | Does the policy want an approval, for example `amount > limit`? Default `False`. |
-| `__enforce_tenant_quota` | template | `(state, io_config) → None` | `state['cumulative_requests_in_window'] ≥ io_config['max_requests_per_window']` → `NFRViolationError`. See O-10 in Section 15: the limit does not reach it today. |
+| `__enforce_tenant_quota` | template | `(state, io_config, config) → None` | `state['cumulative_requests_in_window'] ≥ max_requests_per_window` → `NFRViolationError`. The limit comes from `io_config`, else from `config` (v1.28.0); none → no quota. |
 | `__trigger_dehydration` | template | `(state, config, **kwargs) → None` | Calls `_dehydrate_state_to_perimeter()` then raises `DehydrationInterrupt`. |
 | `_execute_semantic_firewall` | hook | `(state, config, **kwargs) → dict` | Detect injection patterns; redact PII before business logic. |
 | `_verify_sandbox_profile` | hook | `(config, **kwargs) → None` | Assert the outbound call runs inside an isolated egress / IAM boundary; raise if not. |
@@ -919,7 +920,7 @@ The following were found by reading the reference implementation against this de
 | O-7 | The commit-gate rejection returns `output_dto_model(status='blocked', reason=…)`. | Output DTOs without `status` / `reason` fields (or with required fields) fail with a validation error. | Give command output models these optional fields, as the smoke test does. |
 | O-8 | When `cache_store` is bound, `_write_to_cache()` is never called, but remains abstract. | Subclasses must still implement a hook that is unused on the preferred path. | Implement as a no-op when a `cache_store` is always bound. |
 | O-9 | Governance, idempotency and observability are fail-open when not bound. | A misconfigured deployment silently loses quota, claims or telemetry. An engine of the wrong class is refused since v1.22.0. | Assert all five ports and engines in the scaffold-compliance gate for production. |
-| O-10 | `__enforce_tenant_quota()` reads `max_requests_per_window` from `io_config`, but `_resolve_io_config()` keeps only `io_`-prefixed keys. | The limit is always infinite: the tenant quota is never enforced (reproduced). The agentic profile had the same fault with its token budget (fixed in v1.1.2). | Read `io_max_requests_per_window`, or the key from `config`. Until then, limit at the gateway. |
+| O-10 (resolved in v1.28.0) | `__enforce_tenant_quota()` read `max_requests_per_window` from `io_config`, but `_resolve_io_config()` keeps only `io_`-prefixed keys. | The limit was always infinite: the tenant quota was never enforced (reproduced). | Fixed (E2A-097): the limit is also read from `config`, as `max_requests_per_window` or `io_max_requests_per_window`. Without it nothing is limited, as before. The count and its window stay with the edge (O-5). |
 
 ## 16. E2A v1.2 and This Profile
 
@@ -945,6 +946,7 @@ An agentic service and a CQRS service still meet at the shared contracts (claims
 | v1.22.0 | `resume()`, the checkpoint and `_requires_approval()`; an engine of the wrong class is refused |
 | v1.23.0 | The same command sent again while it waits keeps its one approval task |
 | v1.27.0 | `approval_ttl_seconds`, and a reason for a decision |
+| v1.28.0 | The tenant quota is enforced |
 
 ## Appendix A. Glossary
 

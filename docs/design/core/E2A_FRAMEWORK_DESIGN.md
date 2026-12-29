@@ -868,7 +868,8 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `FirewallStage(injection_patterns, redactions, fields, max_chars, trusted_fields)`: injection patterns in every text of the state, nested too, except `trusted_fields` (v1.24.0); masking and length only in `fields` (default `query`) | screen | `FirewallRefusal` (`PermissionError`) |
 | `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.28.0); one call per different text; masking only in `guardrail_fields` (default `query`) | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
 | `ApprovalStage(required=…)` | decide | `ApprovalRequired` (a `DehydrationInterrupt`): the step pauses |
-| `RedactionStage(redactions, fields)` | egress | — (masks the response) |
+| `RedactionStage(redactions, fields)`: masks `text` and, since v1.28.0, every text in `structured_output` and `schema_errors`; `fields` names others | egress | — (masks the response) |
+| `ManagedGuardrailEgressStage(screen, fields)`: the classifier on the same fields, one call for each different text | egress | `FirewallRefusal` |
 
 Every refusal is a `GovernanceRefusal` with `code`, `stage`, `reason` and `retryable`; tool limits raise `ToolRefusal`. `enforce_governance_gate(…, phase='screen' | 'decide')` runs the stages of one phase: `BaseAgent` runs `screen` before `_prepare` (nothing unscreened reaches a retriever) and `decide` after it (approval needs the facts `_prepare` read). Custom stages subclass `IngressStage.check(state, ctx, messages)` or `EgressStage.redact(response, state, ctx, messages)`; `compile_redactions` / `redact_text` load redaction rules from policy files.
 
@@ -1500,7 +1501,7 @@ Hub design note EV-01. Evaluation had three separate shapes before v1.9.0: a flo
 | Area | Before | Since v1.28.0 | Where |
 |---|---|---|---|
 | Classifier (E2A-088), Java firewall (E2A-086) | Only the named fields (default `query`) were read | Every text of the state, nested ones too, except trusted fields | 8.7 |
-| Parsed output (E2A-091) | Only `text` was masked | The texts in `structured_output` and `schema_errors` too | 6.3, 8.4 |
+| Parsed output (E2A-091, E2A-098) | The model service, `RedactionStage` and `ManagedGuardrailEgressStage` masked only `text` | The texts in `structured_output` and `schema_errors` too | 6.3, 8.4, 8.7 |
 | The user's own token (E2A-090) | A gateway tool with `require_user` had no way to get it | `with gateway_user(token, tenant_id=…)`; only for a tool that declares `sends_user_token`, and only for that tenant; kept nowhere | 8.6 |
 | A route to another model (E2A-085) | Tokens and cost counted twice, with the first model's price | One record, for the model that answered | 8.4, 8.8 |
 | A failed stream (E2A-093) | No record | One record, as for a failed normal call | 8.4 |
@@ -1508,7 +1509,7 @@ Hub design note EV-01. Evaluation had three separate shapes before v1.9.0: a flo
 | `InMemoryTransactionalStore` (E2A-089) | Ignored the table name | Keeps rows per table | 8.17 |
 | Java agent with a model step (E2A-087) | A missing `evaluateOutput` or `fallback` was noticed after the model call | Named before it | `java/README.md` |
 
-The AI-DLC changes (E2A-094, E2A-095) are in the AI-DLC design document. The classifier and the firewall read what a request brings in; the framework's own records of the run (`steps`, `trajectory`, `refusal`, …) are not read, because no prompt is built from them.
+The AI-DLC changes (E2A-094, E2A-095, E2A-099) are in the AI-DLC design document, and the tenant quota of the CQRS profile (E2A-097) in the CQRS one. The classifier and the firewall read what a request brings in; the framework's own records of the run (`steps`, `trajectory`, `refusal`, …) are not read, because no prompt is built from them.
 
 ## Appendix A. Configuration Reference (generated from E2A_CONFIG)
 
@@ -1587,6 +1588,7 @@ Resolution order for every key: call-time kwargs › config dict › environment
 | `guardrail_fields` | `GUARDRAIL_FIELDS` | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened) |
 | `guardrail_trusted_fields` | `GUARDRAIL_TRUSTED_FIELDS` | [] | v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
 | `guardrail_fail_open` | `GUARDRAIL_FAIL_OPEN` | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| `max_requests_per_window` | — | (unset) | CQRS BaseGovernanceFramework — a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window |
 | `approval_ttl_seconds` | `APPROVAL_TTL_SECONDS` | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | `approved_agents` | `APPROVED_AGENTS` | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
 | `approved_models` | `APPROVED_MODELS` | [] | not read by core (E2A-092): for your own hook |

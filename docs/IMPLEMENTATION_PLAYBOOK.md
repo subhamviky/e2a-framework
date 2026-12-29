@@ -4884,6 +4884,7 @@ Rules. (1) Resolution is identical everywhere: call-time kwargs, then the config
 | guardrail_fields | GUARDRAIL_FIELDS | ['query'] | v1.6.1: ManagedGuardrailStage — state fields in which a text that the classifier masked replaces the original (since v1.28.0 every text of the state is screened) |
 | guardrail_trusted_fields | GUARDRAIL_TRUSTED_FIELDS | [] | v1.28.0: ManagedGuardrailStage — state fields that are not screened, with everything below them, e.g. ["policy_text", "mail.signature"] |
 | guardrail_fail_open | GUARDRAIL_FAIL_OPEN | False | v1.6.1: true lets a request through when the classifier cannot answer (default: refuse) |
+| max_requests_per_window | — (not env-resolvable) | (unset) | CQRS BaseGovernanceFramework — a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window |
 | approval_ttl_seconds | APPROVAL_TTL_SECONDS | (unset) | BaseWorkflow / BaseOrchestrator — a paused request can be decided this long; empty = no limit (v1.27.0) |
 | approved_agents | APPROVED_AGENTS | [] | not read by core (E2A-092): for your own hook; core checks the engine's tool_policy |
 | approved_models | APPROVED_MODELS | [] | not read by core (E2A-092): for your own hook |

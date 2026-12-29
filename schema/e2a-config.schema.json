@@ -602,6 +602,15 @@
       "registered_by": "e2a"
     },
     {
+      "key": "max_requests_per_window",
+      "type": "number",
+      "group": "Governance",
+      "env": null,
+      "default": null,
+      "used_by": "CQRS BaseGovernanceFramework \u2014 a request is refused once state['cumulative_requests_in_window'], which the edge counts, reaches it; empty = no limit (enforced since v1.28.0). Also as io_max_requests_per_window",
+      "registered_by": "e2a"
+    },
+    {
       "key": "schema_registry",
       "type": "object",
       "group": "Validation",
@@ -1750,6 +1759,7 @@
               "governance_engine",
               "llm_service",
               "max_token_budget",
+              "max_requests_per_window",
               "schema_registry",
               "strict_mode",
               "min_confidence",

@@ -10,12 +10,14 @@ import threading
 import pytest
 
 from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
-                 FirewallRefusal, GuardrailVerdict, ManagedGuardrailStage, ModelRefusal, ModelResult, RequestContext, RestToolService, Step, Steps, Usage,
-                 gateway_user)
+                 FirewallRefusal, GuardrailVerdict, ManagedGuardrailEgressStage, ManagedGuardrailStage, ModelRefusal, ModelResult,
+                 NFRViolationError, RedactionStage, RequestContext, RestToolService, Step, Steps, Usage, compile_redactions, gateway_user,
+                 unknown_config_keys)
 from e2a.core import PhysicalOutcome
 from e2a.context import MessageLog, ModifyAccess, ReadAccess
 from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencyStore, InMemoryTransactionalStore
 from test_smoke_scripts import REFERENCE
+from test_cqrs_governance import Orchestrator, governance
 from test_v1230 import G2C, aidlc  # noqa: F401  (the fixture)
 from test_v1250 import ASK, Service
 
@@ -504,6 +506,155 @@ def test_e2a_095_the_secret_scan_reads_the_build_and_not_the_current_folder(aidl
     assert build(secret_scan_paths=[])['success']         # switched off
     G2C.answer = {'success': True, 'status': 'generated'}
     assert aidlc.build(static_pipeline=static, fleet_replica_count=1)['success']
+
+
+def files_of(folder):
+    return {'success': True, 'status': 'generated', 'scaffold_result': {'success': True, 'project_root': str(folder)}}
+
+
+def test_e2a_095_a_reported_folder_is_read_without_what_was_installed(aidlc, tmp_path):  # noqa: F811
+    leak = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n'
+    project = tmp_path / 'target' / 'project'             # the skipped names count only inside the project
+    skipped = ('.venv', 'venv', 'node_modules', '.git', 'target', '__pycache__')
+    for name in (*skipped, 'pkg/node_modules', 'src'):
+        (project / name / 'deep').mkdir(parents=True)
+        (project / name / 'deep' / 'a.py').write_text(leak)
+    (project / '.env').write_text(leak)
+    (project / 'venv.py').write_text(leak)
+
+    def findings(**more):
+        G2C.answer = {**files_of(project), **more}
+        found = aidlc.build(static_pipeline=static_of(aidlc), fleet_replica_count=1)['pipeline_report']['secret_findings']
+        return [line.split(':')[0].removeprefix(f'{project}/') for line in found]
+    assert findings() == ['.env', 'src/deep/a.py', 'venv.py']
+    # a file that the build names itself is read wherever it stands, and only once
+    named = [str(project / 'target' / 'deep' / 'a.py'), str(project / 'src' / 'deep' / 'a.py')]
+    assert findings(generated_files=named) == ['.env', 'src/deep/a.py', 'venv.py', 'target/deep/a.py']
+
+
+# ------------------------------------------------------------------ what the clean-up left (E2A-099)
+SCAFFOLD = {'success': False, 'status': 'unknown', 'project_root': '/work/pay'}
+FAILED = {'success': False, 'status': 'scaffold_failed', 'scaffold_result': SCAFFOLD}
+WRITTEN = {'success': False, 'status': 'critic_threshold_not_met', 'scaffold_result': {'success': True, 'project_root': '/work/pay'},
+           'generated_files': ['/work/pay/agent.py', '/common/base.py'], 'abstract_class_path': '/common/base.py'}
+
+
+@pytest.mark.parametrize('answer, named', [
+    (FAILED, ['/work/pay']), (WRITTEN, ['/work/pay/agent.py']),
+    ({**FAILED, 'scaffold_result': {'success': False, 'status': 'unknown'}}, ['the scaffold of pay:python:?:? (no path was reported)']),
+    ({**FAILED, 'scaffold_result': {**SCAFFOLD, 'status': 'conflict'}}, None),       # the files of another build
+    (RuntimeError('g2c broke'), ['files of pay:python:?:? (Phase A stopped without a report)'])])
+def test_e2a_099_the_result_and_the_dead_letter_name_what_the_clean_up_left(aidlc, monkeypatch, caplog, answer, named):  # noqa: F811
+    def generate(self, request, config):
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
+    monkeypatch.setattr(G2C, 'generate', generate)
+    store = InMemoryIdempotencyStore()
+    failed = aidlc.build(static_pipeline=static_of(aidlc), idempotency_store=store, dlq_queue_url='q')
+    assert failed.get('files_may_remain') == named and not failed['success']
+    first, second = [m for m in caplog.messages if m.startswith('DLQ')]
+    assert first.startswith('DLQ dispatch') and 'files_may_remain' not in first     # as before, and before the clean-up
+    assert ('files_may_remain' in second) is bool(named) and (not named or named[0] in second)
+    assert [e['files'] for e in failed['message_log'] if e['event'] == 'pipeline_files_may_remain'] == ([named] if named else [])
+    assert store.state_of('aidlc:pay:python:?:?', 't') == 'FAILED_RETRYABLE'     # the claim is released, as before
+
+
+def test_e2a_099_only_what_was_not_deleted_is_named(aidlc, caplog):  # noqa: F811
+    class Half(aidlc.module.AIDLCSagaCompensator):
+        def _delete_scaffold(self, result, config): return 'scaffold_deleted'
+    G2C.answer = {**FAILED, 'generated_files': ['/elsewhere/agent.py']}
+    assert aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Half())['files_may_remain'] == ['/elsewhere/agent.py']
+
+    class Full(Half):
+        def _delete_inherited_class(self, result, config): return 'inherited_class_deleted'
+    assert 'files_may_remain' not in aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Full())
+
+    class Broken(Half):
+        def _delete_inherited_class(self, result, config): raise ConnectionError('object store down')
+    failed = aidlc.build(static_pipeline=static_of(aidlc), saga_compensator=Broken(), dlq_queue_url='q')
+    assert failed['files_may_remain'] == ['/elsewhere/agent.py'] and failed['retryable'] is False
+    assert '/elsewhere/agent.py' in [m for m in caplog.messages if m.startswith('DLQ')][-1]
+
+
+@pytest.mark.parametrize('phase, more, named', [
+    ('FAILED_A2C', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}}, ['/work/pay/src/a.py']),
+    ('FAILED_A2C', {'sdlc_result': {'response': {'artifacts': {'src/a.py': 'v1'}}}}, ['/work/pay/src/a.py']),
+    ('A2C_DONE', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}}, ['/work/pay/src/a.py']),
+    ('A2C_DONE', {'sdlc_result': {'status': 'REPLAYED', 'response': {'artifacts': {'src/a.py': 'v1'}}}}, None),
+    ('FAILED_A2C', {'sdlc_result': {'errors': ['bad']}}, None),                  # A2C wrote nothing
+    ('FAILED_A2C', {'sdlc_result': {'artifacts': {'src/a.py': 'v1'}}, 'a2c_wrote': False}, None),
+    ('G2C_P0_DONE', {}, ['files of A2C in /work/pay (Phase B stopped without a report)'])])
+def test_e2a_099_the_files_of_a2c_are_named_too(aidlc, phase, more, named):  # noqa: F811
+    result = {'phase_reached': phase, 'build_key': 'k', 'dev_request': {'project_root': '/work/pay'}, **more}
+    aidlc.module.AIDLCSagaCompensator().compensate(result, {})
+    assert result.get('files_may_remain') == named
+
+
+def test_e2a_099_an_orphaned_shared_class_is_named_when_nothing_deletes_it(aidlc):  # noqa: F811
+    store = InMemoryTransactionalStore()
+    store.put_if_version('artifact:/common/base.py', {'refs': ['k'], 'created_by': 'k', 'deleted': False}, None)
+    result = {'phase_reached': 'G2C_P0_DONE', 'generator_result': {'generator_key': 'k', 'abstract_class_path': '/common/base.py'}}
+    config = {'artifact_store': store, 'compensation_delete_orphan_abstract': True}
+    assert aidlc.module.AIDLCSagaCompensator().compensate(result, config)['actions'] == ['abstract_class_delete_not_implemented']
+    assert result['files_may_remain'] == ['/common/base.py']
+
+
+# ------------------------------------------------------------------ the tenant quota of the CQRS profile (E2A-097)
+@pytest.mark.parametrize('action', ['read', 'settle'])
+@pytest.mark.parametrize('limit', [{'max_requests_per_window': 3}, {'io_max_requests_per_window': 3},
+                                   {'io_config': {'max_requests_per_window': 3}}])
+def test_e2a_097_the_tenant_quota_stops_a_request(action, limit):
+    def run(used, limit):
+        orchestrator = Orchestrator()
+        state = {'tenant_id': 't1', 'action': action, 'sid': 'S1', **({} if used is None else {'cumulative_requests_in_window': used})}
+        return orchestrator, orchestrator.execute(state, {'governance_engine': governance([]), **limit}, idempotency_key='k1')
+    for used in (3, 4, float('nan')):
+        orchestrator, out = run(used, limit)
+        assert out['failed_keys'] == ['k1'] and orchestrator.commits == [] and 'quota' in out['error']
+    for used, limit in ((2, limit), (None, limit), (10 ** 6, {})):               # below it, no count, no limit
+        assert run(used, limit)[1]['failed_keys'] == []
+
+
+def test_e2a_097_the_gate_takes_the_limit_as_documented_and_the_setting_is_known():
+    gate, state = governance([]), {'cumulative_requests_in_window': 5}
+    with pytest.raises(NFRViolationError, match='quota'):
+        gate.enforce_governance_gate(dict(state), {'max_requests_per_window': 5})
+    assert gate.enforce_governance_gate(dict(state), {'max_requests_per_window': 9}, {'max_requests_per_window': 1})     # io_config wins
+    with pytest.raises(NFRViolationError):
+        gate.enforce_governance_gate(dict(state), {}, {'max_requests_per_window': 0})
+    assert unknown_config_keys({'max_requests_per_window': 5}) == []
+
+
+# ------------------------------------------------------------------ masking on the way out (E2A-098)
+CARDS = compile_redactions([{'name': 'card', 'pattern': r'4111( ?1111){3}', 'mask': '[CARD]'}])
+OUT = {'text': f'card {CARD}', 'structured_output': {'lines': [{'card': CARD, 'amount': 12.5, 'ok': True}], 'pair': (CARD, 1)},
+       'schema_errors': [f'{CARD!r} is not a number'], 'note': CARD}
+
+
+def test_e2a_098_the_redaction_stage_masks_parsed_output():
+    given = json.loads(json.dumps(OUT))
+    out = RedactionStage(CARDS).redact(dict(given), {}, None, MessageLog())
+    assert out == {'text': 'card [CARD]', 'structured_output': {'lines': [{'card': '[CARD]', 'amount': 12.5, 'ok': True}], 'pair': ['[CARD]', 1]},
+                   'schema_errors': ["'[CARD]' is not a number"], 'note': CARD}
+    assert given['structured_output']['pair'][0] == CARD                          # the caller's own copy is not changed
+    assert RedactionStage(CARDS).redact({'structured_output': (CARD,)}, {}, None, None) == {'structured_output': ('[CARD]',)}
+    only = RedactionStage(CARDS, fields=('text',)).redact(dict(given), {}, None, MessageLog())
+    assert only == {**given, 'text': 'card [CARD]'}                               # what is set, stays
+    assert RedactionStage(CARDS, ['note']).redact(dict(given), {}, None, None) == {**given, 'note': '[CARD]'}
+
+
+def test_e2a_098_the_classifier_masks_and_refuses_parsed_output():
+    screen = Classifier()
+    out = ManagedGuardrailEgressStage(screen).redact(dict(OUT, structured_output={'a': [CARD, CARD], 'n': 1}), {}, None, MessageLog())
+    masked = CARD.replace('4111', '****')
+    assert out == {'text': f'card {masked}', 'structured_output': {'a': [masked, masked], 'n': 1},
+                   'schema_errors': [f'{masked!r} is not a number'], 'note': CARD}
+    assert screen.asked.count(CARD) == 1                                          # one call for each different text
+    for bad in ({'structured_output': {'a': ['an attack']}}, {'schema_errors': ['an attack']}, {'structured_output': {'a': 'boom'}}):
+        with pytest.raises(FirewallRefusal):
+            ManagedGuardrailEgressStage(Classifier()).redact({'text': 'ok', **bad}, {}, None, MessageLog())
+        assert ManagedGuardrailEgressStage(Classifier(), fields=('text',)).redact({'text': 'ok', **bad}, {}, None, MessageLog())
 
 
 # ------------------------------------------------------------------ documents (E2A-092)

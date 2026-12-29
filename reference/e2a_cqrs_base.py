@@ -158,7 +158,7 @@ class BaseGovernanceFramework(ABC):
     def enforce_governance_gate(self, state: Dict[str, Any], io_config: Dict[str, Any],
                                 config: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
         config = config or {}
-        self.__enforce_tenant_quota(state, io_config)
+        self.__enforce_tenant_quota(state, io_config, config)
 
         # v1.22.0 (E2A-009): approved comes from BaseOrchestrator.resume(), never from the request
         approved = bool(kwargs.pop('approved', False))
@@ -177,16 +177,26 @@ class BaseGovernanceFramework(ABC):
         for an approval (requires_manual_approval), but it cannot decline one. Default: False."""
         return False
 
-    def __enforce_tenant_quota(self, state: Dict[str, Any], io_config: Dict[str, Any]) -> None:
+    def __enforce_tenant_quota(self, state: Dict[str, Any], io_config: Dict[str, Any],
+                               config: Dict[str, Any] = None) -> None:
         # Deterministic-service equivalent of the agentic profile's token
         # budget: a per-tenant request quota over a rolling window, protecting
-        # shared Tier 2/Tier 3 capacity rather than LLM spend.
-        max_quota = io_config.get('max_requests_per_window', float('inf'))
+        # shared Tier 2/Tier 3 capacity rather than LLM spend. The edge counts
+        # the requests and owns the window; this only compares.
+        # v1.28.0 (E2A-097): io_config only carries io_-prefixed keys, so the
+        # limit is also read from config. Before, it never arrived here.
+        io_config, name = io_config or {}, 'max_requests_per_window'
+        nested = io_config.get('io_config')
+        given = [io_config.get(name), io_config.get(f'io_{name}'),
+                 nested.get(name) if isinstance(nested, dict) else None, resolve_config(name, config)]
+        max_quota = next((float(limit) for limit in given if limit is not None), None)
+        if max_quota is None:
+            return
         current_usage = state.get('cumulative_requests_in_window', 0)
-        if current_usage >= max_quota:
+        if not current_usage < max_quota:                    # also refuses a count that is not a number (NaN)
             raise NFRViolationError(
                 f"Tenant request quota exhausted. "
-                f"Used {current_usage}, Limit {max_quota}")
+                f"Used {current_usage}, Limit {max_quota:g}")
 
     def __trigger_dehydration(self, state: Dict[str, Any], config: Dict[str, Any], **kwargs) -> None:
         correlation_id = kwargs.get('correlation_id', state.get('correlation_id'))

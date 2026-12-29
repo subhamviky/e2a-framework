@@ -25,6 +25,7 @@ from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInte
 from .llm_types import ModelResult, Usage, estimate_message_tokens
 from .capabilities import capabilities_of
 from .schema_check import schema_errors
+from .stages import _mask_nested
 from .config import is_set, resolve_config
 from .observability import open_span
 from .resilience import ResiliencePolicy
@@ -824,15 +825,7 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
     def _redact_structured(self, value: Any):
         """Egress DLP for parsed output (v1.28.0, E2A-091): _redact_sensitive() on every text in it, at any
         depth. Field names, numbers and the structure stay. Returns (redacted_value, redaction_count)."""
-        if isinstance(value, str):
-            return self._redact_sensitive(value)
-        if isinstance(value, dict):
-            done = {k: self._redact_structured(v) for k, v in value.items()}
-            return {k: v for k, (v, _) in done.items()}, sum(n for _, n in done.values())
-        if isinstance(value, list):
-            items = [self._redact_structured(v) for v in value]
-            return [v for v, _ in items], sum(n for _, n in items)
-        return value, 0
+        return _mask_nested(value, self._redact_sensitive)
 
     def _classify_error(self, error: BaseException) -> ErrorClass:
         """Hook (v1.5.1): what kind of failure the upstream call raised, which decides

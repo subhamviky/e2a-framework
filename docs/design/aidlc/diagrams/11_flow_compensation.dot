@@ -9,7 +9,7 @@ digraph G {
   b [label="FAILED_A2C\n_delete_a2c_artifacts() / _revert_git_branch()\nunless A2C did nothing in this run\n_delete_abstract_class_if_orphaned()\n(scaffold + G2C classes kept)"];
   c [label="A2C_DONE (Phase C failed)\n_revert_git_branch()\n_delete_abstract_class_if_orphaned()\n(scaffold + classes kept)"];
   r [label="_delete_abstract_class_if_orphaned()\nreleases THIS build's reference (CAS)\ndeletes only if compensation_delete_orphan_abstract\nAND this build created it AND no reference remains", fillcolor="#E6F4F5", color="#0F7C8C"];
-  dlq [label="_route_to_dlq(); return {phase_compensated, actions}", fillcolor="#FBE9E7", color="#C0504D"];
+  dlq [label="_route_to_dlq(); return {phase_compensated, actions}\nresult.files_may_remain: what no hook deleted", fillcolor="#FBE9E7", color="#C0504D"];
   s -> d; d -> a; d -> g; d -> b; d -> c;
   {rank=same; a; g}
   {rank=same; b; c}
