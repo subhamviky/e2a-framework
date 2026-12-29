@@ -20,6 +20,20 @@ from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
  
+# What the data-loss filter of BaseLLMAgentService writes in place of a sensitive value
+DLP_MARKER = '[REDACTED_BY_E2A_DLP]'
+
+
+def masked_payload_refusal(payload: Any) -> Optional[Dict[str, Any]]:
+    """The result of a material tool call that is not sent, because its payload holds a value that the data-loss
+    filter masked (v1.28.0, E2A-091): a payment to '[REDACTED...]' is not what was asked. None: nothing is masked."""
+    if DLP_MARKER not in repr(payload):
+        return None
+    return {'status': 'MASKED_PAYLOAD', 'physical_success': False, 'outcome': PhysicalOutcome.NOT_COMMITTED,
+            'error': 'the payload holds a value that the data-loss filter masked: nothing was sent. Take the value from '
+                     'the system of record, not from the answer of the model'}
+
+
 class DehydrationInterrupt(Exception):
     """Signal exception, not an error. Raised exclusively by
     BaseGovernanceFramework.__trigger_dehydration() and caught exclusively

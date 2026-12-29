@@ -13,7 +13,7 @@ class AIDLCPipelineOrchestrator <<Tier 2 · composing orchestrator>> {
   -__persist_state(result, phase, config)
   -__request_problem(request) : str | None
   -__static_pipeline_problem(config) : str | None
-  -__scan_paths(generator_result, config) : list
+  -__scan_paths(result, config) : list
   -__trigger_compensation(result, config, correlation_id)
 }
 class _BuildAdmission <<internal>> {

@@ -424,7 +424,7 @@ class AIDLCPipelineOrchestrator:
             pipeline_report = config['static_pipeline'].run_pipeline(
                 config, correlation_id=correlation_id,
                 message_log=message_log, failed_keys=failed_keys,
-                secret_scan_paths=self.__scan_paths(generator_result, config))
+                secret_scan_paths=self.__scan_paths(result, config))
             result['pipeline_report'] = pipeline_report
             if pipeline_report.get('status') != 'SUCCESS':
                 raise ValueError(f"Phase C failed: {pipeline_report.get('error')}")
@@ -549,18 +549,28 @@ class AIDLCPipelineOrchestrator:
             return f"config['static_pipeline'] does not check the generated project: implement {', '.join(missing)}"
         return None
 
-    def __scan_paths(self, generator_result, config) -> List[str]:
-        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A reports for this
-        build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the build.
-        Of a folder, all files except those in the folders of _NOT_WRITTEN. Without a reported file the scan is
-        left to the project's _run_static_security_scans()."""
+    def __scan_paths(self, result, config) -> List[str]:
+        """v1.28.0 (E2A-095): the built-in secret scan of Phase C reads the files that Phase A and A2C report for
+        this build, and nothing else: secret_scan_paths ('src') would be a folder of the service that runs the
+        build. The project folder is read without the folders of _NOT_WRITTEN at its top, and without following a
+        link to a folder. What was therefore not read, and a scan that finds no file at all, is a WARN entry."""
         if not resolve_config('secret_scan_paths', config):
             return []                                    # [] switches the built-in scan off, as before
-        found = {}                                       # resolved path -> path, so that each file is read once
-        for name in ((generator_result.get('scaffold_result') or {}).get('project_root'),
-                     *(generator_result.get('generated_files') or ()), generator_result.get('abstract_class_path')):
-            for path in _files_below(Path(name)) if name else ():
-                found.setdefault(path.resolve(), str(path))
+        made = result.get('generator_result') or {}
+        root = (made.get('scaffold_result') or {}).get('project_root')
+        found, unread = {}, []                           # resolved path -> path, so that each file is read once
+        for name in (root, *(made.get('generated_files') or ()), made.get('abstract_class_path'), *_a2c_files(result)):
+            if name:
+                files, missed = _files_below(Path(name), _NOT_WRITTEN if name == root else frozenset())
+                unread += missed
+                for path in files:
+                    found.setdefault(path.resolve(), str(path))
+        warn = lambda event, **more: self._log(result['message_log'], result['correlation_id'], 'WARN', event, **more)
+        if unread:
+            warn('secret_scan_not_read', folders=sorted(set(unread)))
+        if not any(path.is_file() for path in found):
+            warn('secret_scan_read_nothing', detail='no reported file is on this machine; implement '
+                 '_run_static_security_scans() for the place where they are')
         return list(found.values())
 
     def __trigger_compensation(self, result, config, correlation_id=None):
@@ -655,19 +665,28 @@ def _unfinished_phase_b(sdlc_result) -> Optional[str]:
     return None
 
 
-# folders inside a project that hold installed packages, history or build output, not what a build wrote
+# folders at the top of a project that hold installed packages, history or build output, not what a build wrote
 _NOT_WRITTEN = frozenset({'.venv', 'venv', 'node_modules', '.git', 'target', '__pycache__'})
 
 
-def _files_below(path: Path) -> List[Path]:
-    """The path itself, or for a folder its files, without those in the folders of _NOT_WRITTEN."""
+def _files_below(path: Path, skip=frozenset()) -> tuple:
+    """(files, folders that were not read). The path itself, or for a folder its files, without the folders named in
+    `skip` at its top. A link to a folder is not followed: it is one that was not read, unless its target is read
+    anyway. So is a folder that cannot be opened."""
     if not path.is_dir():
-        return [path]
-    files = []
-    for folder, below, names in os.walk(path):
-        below[:] = [name for name in below if name not in _NOT_WRITTEN]
+        return [path], []
+    top, files, unread = path.resolve(), [], []
+    for folder, below, names in os.walk(path, onerror=lambda e: unread.append(str(e.filename))):
+        if Path(folder) == path:
+            below[:] = [name for name in below if name not in skip]
+        for link in (Path(folder) / name for name in below):
+            if link.is_symlink():
+                target = link.resolve()
+                inside = target.relative_to(top).parts if target.is_relative_to(top) else None
+                if inside is None or (inside and inside[0] in skip):
+                    unread.append(str(link))
         files += [Path(folder) / name for name in names]
-    return sorted(files)
+    return sorted(files), unread
 
 
 def _flat(*lists) -> List[str]:

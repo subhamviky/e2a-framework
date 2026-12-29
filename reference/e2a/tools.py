@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
-from .core import Deadline, PhysicalOutcome
+from .core import Deadline, PhysicalOutcome, masked_payload_refusal
 from .config import resolve_config
 from .resilience import ResiliencePolicy, run_sync
 from .schema_check import schema_errors
@@ -73,6 +73,9 @@ class BaseToolService(ABC, _PropagationMixin):
                 kwargs.setdefault('deadline', ctx.deadline)
         if not self._validate_input(payload, config, **kwargs):
             raise ValueError('Invalid input')
+        masked = masked_payload_refusal(payload) if self.material else None
+        if masked:
+            return masked
         key = kwargs.get('idempotency_key', payload.get('idempotency_key'))
         if key and not self._commit_gate(key, failed_keys, config, **kwargs):
             return {'status': 'blocked', 'reason': 'commit_gate'}

@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Pattern, Sequence, Tuple
 
-from .config import resolve_config
+from .config import resolve_config, strict_flag
 from .core import DehydrationInterrupt, NFRViolationError
 
 
@@ -367,7 +367,8 @@ class ManagedGuardrailStage(IngressStage):
     * a block is FirewallRefusal (callers and tests see one type, whoever screened);
     * a classifier error fails CLOSED (FirewallRefusal) unless `guardrail_fail_open`;
     * a sanitized text replaces the field, and is logged as guardrail_masked, but only in
-      `guardrail_fields` (default: query). Elsewhere it is business data, which stays as it is."""
+      `guardrail_fields` (default: query). Elsewhere it is business data, which stays as it is; the log
+      then has guardrail_not_masked with the place, never the text."""
     name = 'managed_guardrail'
     phase = 'screen'
     capabilities = frozenset({'guardrails'})
@@ -378,7 +379,8 @@ class ManagedGuardrailStage(IngressStage):
         self.fields = list(resolve_config('guardrail_fields', self.config))
         trusted = resolve_config('guardrail_trusted_fields', self.config) or ()
         self._trusted, self.trusted_fields = _trusted_paths(trusted, 'guardrail_trusted_fields'), tuple(trusted)
-        self.fail_open = bool(resolve_config('guardrail_fail_open', self.config)) if fail_open is None else fail_open
+        self.fail_open = strict_flag('guardrail_fail_open',
+                                     resolve_config('guardrail_fail_open', self.config) if fail_open is None else fail_open)
         self._client = client
 
     @property
@@ -424,20 +426,25 @@ class ManagedGuardrailStage(IngressStage):
     def check(self, state, ctx, messages):
         """Screen every text of the state. A blocked text raises FirewallRefusal; a masked one replaces the field
         when the field is one of guardrail_fields."""
-        done = set()
+        seen = {}                                    # text -> what the classifier wants in its place
         for name in self.fields:
             value = state.get(name)
             if not isinstance(value, str) or not value:
                 continue
             screened = self.screen_text(value, ctx, messages)
-            done.update((value, screened))
+            seen.update({value: screened, screened: screened})
             if screened != value:
                 state[name] = screened
                 messages.info('guardrail_masked', stage=self.name, field=name)
-        for _, text in _state_texts(state, ctx, messages, self._trusted):
-            if text not in done and any(c.isalpha() for c in text):
-                done.add(text)
-                self.screen_text(text, ctx, messages)
+        for path, text in _state_texts(state, ctx, messages, self._trusted):
+            if text not in seen:
+                if not any(c.isalpha() for c in text):
+                    continue
+                seen[text] = self.screen_text(text, ctx, messages)
+            if seen[text] != text:
+                # a name that the caller chose may hold the sensitive text itself
+                field = '.'.join(p if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,63}', p) else '(field name)' for p in path)
+                messages.warn('guardrail_not_masked', stage=self.name, field=field)
         return state
 
 

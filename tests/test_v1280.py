@@ -1,15 +1,19 @@
 """v1.28.0: one record per model call, DLP for parsed output, every text through the classifier, tables of the
 in-memory store, the user's token for gateway tools, and the claim and secret scan of the build pipeline."""
 import asyncio
+import contextvars
 import json
 import logging
 import subprocess
 import sys
 import threading
+import traceback
+
+from unittest.mock import ANY
 
 import pytest
 
-from e2a import (ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
+from e2a import (DLP_MARKER, ApprovalStage, BaseAgent, BaseGovernanceFramework, BaseLLMAgentService, BaseObservability, BaseWorkflow,
                  FirewallRefusal, GuardrailVerdict, ManagedGuardrailEgressStage, ManagedGuardrailStage, ModelRefusal, ModelResult,
                  NFRViolationError, RedactionStage, RequestContext, RestToolService, Step, Steps, Usage, compile_redactions, gateway_user,
                  unknown_config_keys)
@@ -19,6 +23,8 @@ from e2a_inmemory_adapters import InMemoryCheckpointStore, InMemoryIdempotencySt
 from test_smoke_scripts import REFERENCE
 from test_cqrs_governance import Orchestrator, governance
 from test_v1230 import G2C, aidlc  # noqa: F401  (the fixture)
+from test_v1220 import Orders, command, cqrs_config
+from test_v1230 import gate as release_gate
 from test_v1250 import ASK, Service
 
 SSN, CARD = '123-45-6789', '4111 1111 1111 1111'
@@ -168,11 +174,26 @@ def test_e2a_093_a_strict_schema_failure_and_a_closed_stream():
     assert len(engine.records) == 1                       # the reader stopped: nothing failed
 
 
+@pytest.mark.parametrize('prices', [{}, {'model_price_table': {'m1': PRICES['small']}}])
+def test_e2a_093_a_finished_stream_without_a_closing_result_is_recorded(prices):
+    engine = Recorder()
+    out = stream(Service(streams=[['x' * 400, 'y' * 400]]), {'observability_engine': engine, **prices}, agent_name='triage')
+    assert ''.join(out) == 'x' * 400 + 'y' * 400 and len(engine.records) == 1
+    record = engine.records[0]
+    assert record['e2a.status'] == 'SUCCESS' and record['e2a.agent'] == 'triage' and record['e2a.usage.estimated'] is True
+    assert record['gen_ai.usage.output_tokens'] == 201 and record['gen_ai.usage.input_tokens'] > 0
+    assert ('e2a.cost_usd' in record) is bool(prices)
+    assert [s['e2a.status'] for s in engine.spans] == ['SUCCESS']
+    engine = Recorder()                                   # with a closing result: its own numbers, once
+    stream(Service(streams=[['x', ModelResult(usage=Usage(10, 5))]]), {'observability_engine': engine})
+    assert [(r['gen_ai.usage.input_tokens'], 'e2a.usage.estimated' in r) for r in engine.records] == [(10, False)]
+
+
 # ------------------------------------------------------------------ DLP for parsed output (E2A-091)
 ANSWER = {'name': 'Ann', 'ssn': SSN, 'lines': [{'note': f'card {CARD}', 'amount': 12.5, 'paid': True, 'due': None}]}
 MASKED = {'name': 'Ann', 'ssn': '[REDACTED_BY_E2A_DLP]',
           'lines': [{'note': 'card [REDACTED_BY_E2A_DLP]', 'amount': 12.5, 'paid': True, 'due': None}]}
-SCHEMA = {'type': 'object', 'required': ['ssn'], 'properties': {'ssn': {'type': 'string', 'pattern': r'^\d{3}-\d{2}-\d{4}$'}}}
+SCHEMA = {'type': 'object', 'required': ['ssn'], 'properties': {'ssn': {'type': 'string'}}}
 
 
 @pytest.mark.parametrize('streamed', [False, True])
@@ -181,10 +202,58 @@ def test_e2a_091_parsed_output_is_masked_like_the_text(streamed):
     service = Service(answer=ModelResult(text=text), streams=[[text[:30], text[30:]]])
     out = stream(service, include_result=True, response_schema=SCHEMA)[-1] if streamed else infer(service, response_schema=SCHEMA)
     assert out['structured_output'] == MASKED and json.loads(out['text']) == MASKED and out['dlp_redactions'] == 2
-    if not streamed:                                      # checked against what the model answered
-        assert out['structured_output_valid'] is True and 'schema_errors' not in out
+    assert out['structured_output_valid'] is True and 'schema_errors' not in out and out['physical_success']
     off = infer(service, {'dlp_enabled': False}, response_schema=SCHEMA)
     assert off['structured_output'] == ANSWER
+
+
+PAYEE = {'type': 'object', 'properties': {'payee_ref': {'type': 'string', 'pattern': r'^\d{16}$'}}}
+PAYMENT = {'payee_ref': '4111111111111111', 'amount': 5}
+
+
+@pytest.mark.parametrize('streamed', [False, True])
+def test_e2a_091_a_value_that_masking_broke_is_not_valid(streamed):
+    text = json.dumps(PAYMENT)
+    service = Service(answer=ModelResult(text=text), streams=[[text]])
+
+    def ask(**config):
+        return stream(service, config, include_result=True, response_schema=PAYEE)[-1] if streamed else infer(service, config, response_schema=PAYEE)
+    out = ask()
+    assert out['structured_output']['payee_ref'] == DLP_MARKER and out['structured_output_valid'] is False
+    assert out['physical_success'] is False and 'payee_ref' in out['schema_errors'][0] and PAYMENT['payee_ref'] not in repr(out)
+    assert ask(dlp_enabled=False)['structured_output_valid'] is True
+    if streamed:
+        with pytest.raises(ValueError, match='does not match the schema'):
+            ask(structured_output_strict=True)
+    else:
+        assert ask(structured_output_strict=True)['status'] == 'FAILED'
+        cached = Cached()
+        cached.stored = {'status': 'SUCCESS', 'structured_output': dict(PAYMENT), 'structured_output_valid': True, 'physical_success': True}
+        hit = infer(cached, {'enable_semantic_cache': True}, response_schema=PAYEE)
+        assert hit['cached_semantic_hit'] and hit['structured_output_valid'] is False and hit['physical_success'] is False
+
+
+@pytest.mark.parametrize('payload', [{'payee': DLP_MARKER}, {'lines': [{'note': f'to {DLP_MARKER}!'}]}, {DLP_MARKER: 1}, {'s': {DLP_MARKER}}])
+def test_e2a_091_a_masked_value_reaches_no_material_tool(payload):
+    config, look, post, engine = flow()
+
+    class Pay(Post):
+        def _prepare(self, state, ctx, io_read, messages): pass
+        def _act(self, state, ctx, io_modify): return [io_modify.call('post', payload)]
+
+    class Paying(Posting):
+        def _build_workflow(self, ctx): return Steps(Step('post', Pay(), material=True))
+    with gateway_user(TOKEN, tenant_id='t1'):
+        out = Paying().execute({'tenant_id': 't1'}, config)
+        assert out['outcome'] == 'NOT_COMMITTED' and post.sent == []
+        assert out['trajectory'][0]['status'] == 'MASKED_PAYLOAD'
+        ctx = RequestContext.begin(tenant_id='t1', idempotency_key='k')
+        refused = asyncio.run(ModifyAccess(ctx, tools={'post': post}).acall('post', payload))
+        assert refused['outcome'] == 'NOT_COMMITTED' and refused['physical_success'] is False and post.sent == []
+        ReadAccess(ctx, tools={'look': look}).call('look', payload)               # a read changes nothing
+    assert len(look.sent) == 1
+    direct = asyncio.run(post.execute(payload, {}, tenant_id='t1', gateway_token='x', idempotency_key='k'))     # as an MCP server calls it
+    assert direct['outcome'] == 'NOT_COMMITTED' and post.sent == []
 
 
 def test_e2a_091_nothing_that_quotes_the_output_shows_it():
@@ -226,6 +295,7 @@ def test_e2a_096_a_cache_hit_costs_the_agent_and_the_reports_nothing():
     state = Answer().run({'tenant_id': 't1', 'cumulative_tokens_used': 40}, config)
     assert state['response']['cached_semantic_hit'] and state['response']['text'] == 'due: 5'
     assert state['cumulative_tokens_used'] == 40 and state['response']['metadata']['tokens_used'] == 0
+    assert not {'usage', 'cost_usd'} & set(state['response']) and 'e2a.cost_usd' not in engine.records[-1]
     assert engine.total('e2a.llm.tokens') == 1500 and engine.total('e2a.llm.cost_usd') == pytest.approx(SMALL_COST)
     assert service.stored['usage']['input_tokens'] == 1000 and service.stored['metadata']['tokens_used'] == 1500
 
@@ -272,6 +342,22 @@ def test_e2a_088_trusted_fields_and_what_is_not_sent():
     assert sorted(stage.asked) == ['hi', 'ok']            # one call for each different text
     with pytest.raises(TypeError, match='guardrail_trusted_fields'):
         Classifier({'guardrail_trusted_fields': 'policy_text'})
+
+
+def test_e2a_088_masking_that_is_not_applied_is_logged_without_the_text():
+    log = MessageLog()
+    state = {'query': 'card 4111', 'copy': 'card 4111', 'order': {'lines': [{'note': 'card 4111 b'}], '4111 x': {'n': 'card 4111 c'}}, 'ok': 'fine'}
+    assert Classifier().check(dict(state), None, log) == {**state, 'query': 'card ****'}
+    lost = [e for e in log.entries if e['event'] == 'guardrail_not_masked']
+    assert sorted(e['field'] for e in lost) == ['copy', 'order.(field name)', 'order.(field name).n', 'order.lines.note']
+    assert '4111' not in repr(log.entries) and {e['level'] for e in lost} == {'WARN'}
+
+
+@pytest.mark.parametrize('made', [lambda v: Classifier({'guardrail_fail_open': v}), lambda v: Classifier(fail_open=v)])
+def test_e2a_088_a_text_that_says_no_does_not_open_the_gate(made):
+    assert made('false').fail_open is False and made('no').fail_open is False and made('true').fail_open is True
+    with pytest.raises(ValueError, match='guardrail_fail_open'):
+        made('flase')
 
 
 # ------------------------------------------------------------------ tables of the in-memory store (E2A-089)
@@ -453,6 +539,64 @@ def test_e2a_090_a_token_that_cannot_be_sent_is_refused_without_quoting_it(token
     assert 'a b' not in str(refused.value)
 
 
+def chained(kind):
+    """An error whose own text is harmless; the token stands somewhere behind it."""
+    outer = kind('the call failed')
+    if kind is ExceptionGroup:
+        return ExceptionGroup('the call failed', [ValueError(f'header {TOKEN}')])
+    outer.__cause__ = RuntimeError('layer')
+    outer.__cause__.__context__ = ConnectionError({'headers': (f'Bearer {TOKEN}',)})
+    return outer
+
+
+@pytest.mark.parametrize('kind', [ValueError, PermissionError, RuntimeError])
+@pytest.mark.parametrize('use_async', [False, True])
+def test_e2a_090_no_error_behind_the_error_has_the_token(kind, use_async):
+    tool = Gateway(answer=chained(kind))
+    tool.answer.retryable = True
+    read = ReadAccess(RequestContext.begin(tenant_id='t1'), tools={'look': tool})
+    with gateway_user(TOKEN, tenant_id='t1'):
+        try:
+            out = asyncio.run(read.acall('look', {})) if use_async else read.call('look', {})
+        except (ValueError, PermissionError) as error:
+            assert type(error) is kind and str(error) == 'the call failed' and error.retryable is True
+            assert error.__cause__ is None and error.__context__ is None
+            assert TOKEN not in ''.join(traceback.format_exception(error))
+        else:
+            assert kind is RuntimeError and TOKEN not in repr(out)
+    tool.answer = kept = ValueError('nothing to hide')           # another error stays what it is
+    if kind is ValueError:
+        with gateway_user(TOKEN, tenant_id='t1'), pytest.raises(ValueError) as raised:
+            read.call('look', {})
+        assert raised.value is kept
+
+
+def test_e2a_090_bytes_sets_and_objects_that_repeat_the_token_are_masked():
+    raw = TOKEN.encode()
+    tool = Gateway(answer={'b': b'x ' + raw, 'a': bytearray(raw), 's': {TOKEN, 'ok'}, 'f': frozenset({raw}), 'e': ValueError(TOKEN),
+                           'n': {'deep': [(raw,)]}, 'fine': {1, 2}})
+    with gateway_user(TOKEN, tenant_id='t1'):
+        out = ReadAccess(RequestContext.begin(tenant_id='t1'), tools={'look': tool}).call('look', {})
+    assert TOKEN not in repr(out) and out['b'] == b'x [USER_TOKEN]' and out['a'] == bytearray(b'[USER_TOKEN]')
+    assert out['s'] == {'[USER_TOKEN]', 'ok'} and out['f'] == frozenset({b'[USER_TOKEN]'}) and out['fine'] == {1, 2}
+
+
+def test_e2a_090_a_block_that_is_left_in_another_context_ends_without_an_error():
+    def pieces():
+        with gateway_user(TOKEN, tenant_id='t1'):
+            yield 1
+    first, second = contextvars.copy_context(), contextvars.copy_context()
+    stream_of = pieces()
+    assert first.run(next, stream_of) == 1
+    second.run(stream_of.close)
+    tool = Gateway()
+    read = ReadAccess(RequestContext.begin(tenant_id='t1'), tools={'look': tool})
+    for context in (first, second):
+        with pytest.raises(PermissionError):
+            context.run(read.call, 'look', {})
+    assert tool.sent == []
+
+
 # ------------------------------------------------------------------ the build pipeline (E2A-094, E2A-095)
 def static_of(aidlc):
     checks = {name: lambda self, config, **kwargs: True for name in aidlc.module._PHASE_C_CHECKS}
@@ -516,7 +660,7 @@ def test_e2a_095_a_reported_folder_is_read_without_what_was_installed(aidlc, tmp
     leak = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n'
     project = tmp_path / 'target' / 'project'             # the skipped names count only inside the project
     skipped = ('.venv', 'venv', 'node_modules', '.git', 'target', '__pycache__')
-    for name in (*skipped, 'pkg/node_modules', 'src'):
+    for name in (*skipped, 'pkg/node_modules', 'src/target', 'src'):
         (project / name / 'deep').mkdir(parents=True)
         (project / name / 'deep' / 'a.py').write_text(leak)
     (project / '.env').write_text(leak)
@@ -526,10 +670,50 @@ def test_e2a_095_a_reported_folder_is_read_without_what_was_installed(aidlc, tmp
         G2C.answer = {**files_of(project), **more}
         found = aidlc.build(static_pipeline=static_of(aidlc), fleet_replica_count=1)['pipeline_report']['secret_findings']
         return [line.split(':')[0].removeprefix(f'{project}/') for line in found]
-    assert findings() == ['.env', 'src/deep/a.py', 'venv.py']
+    below = ['.env', 'pkg/node_modules/deep/a.py', 'src/deep/a.py', 'src/target/deep/a.py', 'venv.py']      # skipped only at the top
+    assert findings() == below
     # a file that the build names itself is read wherever it stands, and only once
     named = [str(project / 'target' / 'deep' / 'a.py'), str(project / 'src' / 'deep' / 'a.py')]
-    assert findings(generated_files=named) == ['.env', 'src/deep/a.py', 'venv.py', 'target/deep/a.py']
+    assert findings(generated_files=named) == [*below, 'target/deep/a.py']
+
+
+def scan(aidlc, project, **answer):  # noqa: F811
+    G2C.answer = {**files_of(project), **answer}
+    out = aidlc.build(static_pipeline=static_of(aidlc), fleet_replica_count=1)
+    events = {e['event']: e for e in out['message_log'] if e['event'].startswith('secret_scan')}
+    return out['pipeline_report']['secret_findings'], events
+
+
+def test_e2a_095_a_linked_folder_is_not_followed_out_of_the_project_and_is_reported(aidlc, tmp_path):  # noqa: F811
+    leak, project, outside = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n', tmp_path / 'project', tmp_path / 'outside'
+    for folder in (project / 'src', project / '.venv', outside):
+        folder.mkdir(parents=True)
+        (folder / 'a.py').write_text(leak if folder != project / 'src' else 'ok = 1\n')
+    (project / 'src' / 'inside').symlink_to(project / 'src', target_is_directory=True)
+    found, events = scan(aidlc, project)
+    assert found == [] and events == {}                   # a link to what is read anyway
+    (project / 'src' / 'shared').symlink_to(outside, target_is_directory=True)
+    (project / 'src' / 'hidden').symlink_to(project / '.venv', target_is_directory=True)
+    found, events = scan(aidlc, project)
+    assert found == [] and set(events) == {'secret_scan_not_read'} and events['secret_scan_not_read']['level'] == 'WARN'
+    assert sorted(events['secret_scan_not_read']['folders']) == [str(project / 'src' / 'hidden'), str(project / 'src' / 'shared')]
+
+
+def test_e2a_095_the_files_of_a2c_are_read_and_a_scan_of_nothing_is_a_warning(aidlc, tmp_path, monkeypatch):  # noqa: F811
+    leak, project = 'KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n', tmp_path / 'project'
+    (project / 'target').mkdir(parents=True)
+    (project / 'target' / 'infra.tf').write_text(leak)
+    assert scan(aidlc, project) == ([], {'secret_scan_read_nothing': ANY})       # only a skipped folder
+    assert set(scan(aidlc, tmp_path / 'not here')[1]) == {'secret_scan_read_nothing'}
+    monkeypatch.setattr(aidlc.module, 'SDLCWorkflow', type('A2C', (), {
+        '__init__': lambda self, config=None: None, 'execute': lambda self, request, config: {'artifacts': {'target/infra.tf': 'v1'}}}))
+    monkeypatch.setattr(aidlc.module, 'DevPlatformValidationService', type('V', (), {'validate': lambda self, *a, **k: {'valid': True, 'errors': []}}))
+    G2C.answer = {'success': True, 'status': 'generated', 'scaffold_result': {
+        'success': True, 'project_root': str(project), 'dev_request': {'project_root': str(project)}}}
+    request = {'tenant_id': 't', 'context': {'project_name': 'pay', 'runtime': 'python'}, 'prompt': {},
+               'harness': {'generator_type': 'e2a_inherited'}, 'a2c_sdlc': {'enabled': True}}
+    out = aidlc.module.AIDLCPipelineOrchestrator().execute_pipeline(request, {'static_pipeline': static_of(aidlc), 'fleet_replica_count': 1})
+    assert out['pipeline_report']['secret_findings'] == [f'{project}/target/infra.tf:1: aws_access_key_id']
 
 
 # ------------------------------------------------------------------ what the clean-up left (E2A-099)
@@ -624,6 +808,59 @@ def test_e2a_097_the_gate_takes_the_limit_as_documented_and_the_setting_is_known
     with pytest.raises(NFRViolationError):
         gate.enforce_governance_gate(dict(state), {}, {'max_requests_per_window': 0})
     assert unknown_config_keys({'max_requests_per_window': 5}) == []
+
+
+def quota(used, limit=9, orders=None, config=None, **fields):
+    orders, config = orders or Orders(), config or cqrs_config()
+    state = {**command(**fields), 'cumulative_requests_in_window': used}
+    if used == 'absent':
+        del state['cumulative_requests_in_window']
+    return orders, orders.execute(state, {**config, 'max_requests_per_window': limit})
+
+
+def test_e2a_097_a_later_count_is_not_another_command():
+    config, orders = cqrs_config(), Orders()
+    assert quota(1, orders=orders, config=config, amount=5)[1]['failed_keys'] == []
+    assert quota(2, orders=orders, config=config, amount=5)[1]['status'] == 'REPLAYED' and orders.commits == ['S1']
+    config, orders = cqrs_config(), Orders()
+    first, second = quota(1, orders=orders, config=config)[1], quota(2, orders=orders, config=config)[1]
+    assert first['status'] == second['status'] == 'AWAITING_WEBHOOK' and first['checkpoint_id'] == second['checkpoint_id']
+    assert len(config['checkpoint_store']._items) == 1
+
+
+@pytest.mark.parametrize('used', ['9', ' 10 ', 'many', '', 'nan', -1, '-1', True, [], float('nan')])
+def test_e2a_097_a_full_or_unreadable_count_is_refused_and_can_be_sent_again(used):
+    config, orders = cqrs_config(), Orders()
+    assert 'quota' in quota(used, orders=orders, config=config, amount=5)[1]['error']
+    assert config['idempotency_store'].state_of('S1', 't1') == 'FAILED_RETRYABLE' and orders.commits == []
+    assert quota('8', orders=orders, config=config, amount=5)[1]['failed_keys'] == [] and orders.commits == ['S1']
+
+
+def test_e2a_097_a_missing_count_passes_with_a_warning_and_a_bad_limit_is_named(caplog):
+    for used in ('absent', None):
+        caplog.clear()
+        assert quota(used, amount=5)[0].commits == ['S1'] and 'cumulative_requests_in_window' in caplog.text
+    caplog.clear()
+    assert quota('absent', limit=None, amount=5)[0].commits == ['S1'] and 'cumulative_requests' not in caplog.text
+    config = cqrs_config()
+    assert 'max_requests_per_window' in quota(1, limit='ten', config=config, amount=5)[1]['error']
+    assert config['idempotency_store'].state_of('S1', 't1') == 'FAILED_RETRYABLE'
+    assert quota(1, limit='9', amount=5)[0].commits == ['S1']
+
+
+# ------------------------------------------------------------------ the release gate without cases (E2A-015)
+@pytest.mark.parametrize('where', ['config', 'argument', 'profile'])
+@pytest.mark.parametrize('word, status', [('false', 'INCOMPLETE'), ('no', 'INCOMPLETE'), ('0', 'INCOMPLETE'), (' OFF ', 'INCOMPLETE'),
+                                          (0, 'INCOMPLETE'), ('true', 'SUCCESS'), ('Yes', 'SUCCESS'), (True, 'SUCCESS'),
+                                          ('flase', 'FAILED'), (2, 'FAILED'), ([], 'FAILED')])
+def test_e2a_015_a_text_that_says_no_does_not_open_the_release_gate(tmp_path, where, word, status):
+    made, _ = release_gate(tmp_path)
+    given = {'release_gate_allow_missing_evals': word}
+    config = {'fleet_replica_count': 1, **{'config': given, 'argument': {}, 'profile': {'profile_settings': given}}[where]}
+    report = made.run_pipeline(config, **(given if where == 'argument' else {}))
+    assert report['status'] == status
+    if status == 'FAILED':
+        assert 'release_gate_allow_missing_evals' in report['error'] and report['stages'] == {}
 
 
 # ------------------------------------------------------------------ masking on the way out (E2A-098)

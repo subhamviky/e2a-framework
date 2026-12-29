@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
-from .config import resolve_config
+from .config import resolve_config, strict_flag
 from .resilience import validate_capacity
 from ._propagation import _PropagationMixin
 # ==================================================
@@ -77,6 +77,8 @@ class BasePipeline(ABC, _PropagationMixin):
         failed_keys = failed_keys if failed_keys is not None else []
         report = {'correlation_id': correlation_id, 'stages': {}, 'status': 'IN_PROGRESS'}
         try:
+            name = 'release_gate_allow_missing_evals'
+            allow_missing = strict_flag(name, resolve_config(name, config, kwargs))
             # v1.6.1 (P24): a built-in secret scan before the project's own scans, and the
             # deployment's bindings verified before anything is built
             leaks = self._scan_for_secrets(config, **kwargs)
@@ -145,7 +147,7 @@ class BasePipeline(ABC, _PropagationMixin):
             else:
                 self._log(message_log, correlation_id, 'INFO', 'dynamic_security_passed')
             report['stages']['dynamic_security'] = NOT_CONFIGURED if security == NOT_CONFIGURED else 'PASSED'
-            if unchecked and not resolve_config('release_gate_allow_missing_evals', config, kwargs):
+            if unchecked and not allow_missing:
                 # v1.23.0 (E2A-015): nothing failed, but nothing was measured either: not a release
                 report['status'] = 'INCOMPLETE'
                 report['error'] = self._incomplete_reason(unchecked)

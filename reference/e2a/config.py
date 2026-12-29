@@ -42,6 +42,17 @@ def _to_bool(v):
     return v if isinstance(v, bool) else str(v).strip().lower() in ('true', '1', 'yes', 'on')
 
 
+def strict_flag(key: str, value: Any) -> bool:
+    """A yes-or-no setting that opens a gate (v1.28.0). A config or an argument can hold it as text, and the text
+    "false" counts as true in Python. An unknown word is an error that names the setting, never a guess."""
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    if word not in ('true', '1', 'yes', 'on', 'false', '0', 'no', 'off'):
+        raise ValueError(f'{key} must be true or false, not {value!r}')
+    return _to_bool(word)
+
+
 def _to_json_map(v):
     """Env value is inline JSON or a path to a JSON file; {} on failure."""
     if isinstance(v, (dict, list)):

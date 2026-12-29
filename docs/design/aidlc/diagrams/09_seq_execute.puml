@@ -32,7 +32,7 @@ group try
     O -> O : dev_request required → validate → deep copy
     O -> P : Phase B
   end
-  O -> P : Phase C (secret scan reads the files\nthat Phase A reported)
+  O -> P : Phase C (secret scan reads the files\nthat Phase A and A2C reported)
   P --> O : phase_reached, success
 end
 alt except DehydrationInterrupt

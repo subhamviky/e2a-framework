@@ -427,7 +427,7 @@ Clients upload audio, documents and images by presigned URL to an isolated intak
 | `physical_success` | `True` on success; `False` on failure or unparsable structured output. |
 | `text` | Model text after egress DLP. Empty for a refusal. |
 | `tool_calls`, `action` | Present when the model requested tools (`action = TOOL_CALL_DETECTED`). |
-| `structured_output`, `structured_output_valid`, `schema_errors` | Parsed JSON when `response_schema` was requested, and the check against the schema. Since v1.28.0 every text in it goes through egress DLP, nested ones too, and so do the errors that quote it; numbers and field names stay. A normal call checks the schema before masking. |
+| `structured_output`, `structured_output_valid`, `schema_errors` | Parsed JSON when `response_schema` was requested, and the check against the schema. Since v1.28.0 every text in it goes through egress DLP, nested ones too, and so do the errors that quote it; numbers and field names stay. The masked value is checked against the schema again: if masking broke it, `structured_output_valid` and `physical_success` are `False`. |
 | `tokens_used`, `metadata` | Provider-reported or estimated usage; `metadata.model_id`. 0 for a semantic cache hit. |
 | `usage`, `cost_usd` | The token split, and the price from `model_price_table`, as far as they are known. A cache hit has neither (v1.28.0). |
 | `fallback_from` | The model, the service and the reason, when `model_routes` had another model answer. `tokens_used`, `usage` and `cost_usd` are then those of the model that answered. |
@@ -469,7 +469,7 @@ A v1.2 hook declares only what it uses, from this set. The framework passes exac
 | `state` | `dict` | The business request, as in v1.1. |
 | `ctx` | `RequestContext` (frozen) | `tenant_id`, `correlation_id`, `idempotency_key`, `deadline`, `settings` (every registry key and application key, resolved once through `resolve_config`), `trace`; `ctx.setting(key)`, `ctx.child(...)`, `ctx.expired()`. Created once by `RequestContext.begin()` at the outermost entry point. |
 | `io_read` | `ReadAccess` | `call(tool, payload)` for replay-safe tools; `resource(name)` for named resources (retrievers, stores). Refuses a material tool. |
-| `io_modify` | `ModifyAccess` | `call(tool, payload, idempotency_key=None)` for material tools; always sends a key (derived from the request when none is given); a transport failure is `UNKNOWN`. Refuses a replay-safe tool. |
+| `io_modify` | `ModifyAccess` | `call(tool, payload, idempotency_key=None)` for material tools; always sends a key (derived from the request when none is given); sends nothing when the payload holds a value that the data-loss filter masked (`MASKED_PAYLOAD`, `NOT_COMMITTED`; v1.28.0); a transport failure is `UNKNOWN`. Refuses a replay-safe tool. |
 | `messages` | `MessageLog` | `info` / `warn` / `error(event, **fields)`. |
 | `failed_keys` | `FailedKeys` | `add(key)`. |
 | `outcomes` | `list` | The typed results `_act` returned, offered to `_confirm`. |
@@ -728,7 +728,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | Member | Kind | Signature → returns | Contract |
 |---|---|---|---|
 | `process_inference` | entry (async) | `(messages, config=None, correlation_id=None, io_config=None, idempotency_key=None, tenant_id=None, message_log=None, failed_keys=None, deadline=None, **kw) → dict` | Fixed lifecycle: draining check → deadline check → sanitise → semantic cache → context budget → KV handle → tool schemas → permits → quota → upstream (circuit, `min(llm_max_latency, deadline)`) → format → usage → DLP → settle quota → store cache. A failure or refusal that `model_routes` names is then sent once to another model or service. Returns the payload in Table 12. Each finished call is recorded once (`record_inference`); an answer of a route has the tokens and the price of the model that gave it (v1.28.0). Kwargs `model_id`, `temperature`, `tools`, `stop_sequences`, `response_schema`, `reasoning_budget`, `bypass_cache`, `max_output_tokens` take precedence. |
-| `process_inference_stream` | entry (async gen) | same signature plus `include_result=False` → `AsyncGenerator[str]`, with the option one result dict at the end (v1.25.0) | Same admission; permit held for the stream; retried by the unary rules until the first piece is shown, never after; yields DLP-screened chunks; the deadline bounds the wait for each piece; the circuit breaker counts the end of the stream, and gives a half-open trial back at the first piece; failure recorded then re-raised, since v1.28.0 also by `record_inference`, as `FAILED` or `REFUSED` (a stream that its reader closes is not a failure); `model_routes` does not apply; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
+| `process_inference_stream` | entry (async gen) | same signature plus `include_result=False` → `AsyncGenerator[str]`, with the option one result dict at the end (v1.25.0) | Same admission; permit held for the stream; retried by the unary rules until the first piece is shown, never after; yields DLP-screened chunks; the deadline bounds the wait for each piece; the circuit breaker counts the end of the stream, and gives a half-open trial back at the first piece; failure recorded then re-raised, since v1.28.0 also by `record_inference`, as `FAILED` or `REFUSED` (a stream that its reader closes is not a failure); a finished stream without a closing result is recorded with estimated tokens (`e2a.usage.estimated`); `model_routes` does not apply; quota settled in `finally`. Consumers must iterate to completion or `aclose()`. |
 | `drain` | public (async) | `(timeout=None, config=None) → bool` | Flip readiness, reject new work, wait ≤ `drain_timeout_seconds` for in-flight. |
 | `ready`, `inflight` | property | `→ bool`, `→ int` | Readiness signal; current permit holders. |
 | `_estimate_tokens` | default | `(message) → int` | ≈ chars / 4 + 4. Since v1.26.0 the name and arguments of tool calls count too. |
@@ -866,7 +866,7 @@ A refused run records `state['refusal']`; a deterministic agent's response is wh
 | `TokenBudgetStage()` — reads `ctx.setting('max_token_budget')` | screen | `TokenBudgetRefusal` (`ValueError`) |
 | `SandboxStage()` | screen | `SandboxRefusal` (`PermissionError`) |
 | `FirewallStage(injection_patterns, redactions, fields, max_chars, trusted_fields)`: injection patterns in every text of the state, nested too, except `trusted_fields` (v1.24.0); masking and length only in `fields` (default `query`) | screen | `FirewallRefusal` (`PermissionError`) |
-| `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.28.0); one call per different text; masking only in `guardrail_fields` (default `query`) | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
+| `ManagedGuardrailStage(config)`: a classifier screens every text of the state, nested too, except `guardrail_trusted_fields` (v1.28.0); one call per different text; masking only in `guardrail_fields` (default `query`), elsewhere `guardrail_not_masked` in the log | screen | `FirewallRefusal`, also when the classifier cannot answer (unless `guardrail_fail_open`) |
 | `ApprovalStage(required=…)` | decide | `ApprovalRequired` (a `DehydrationInterrupt`): the step pauses |
 | `RedactionStage(redactions, fields)`: masks `text` and, since v1.28.0, every text in `structured_output` and `schema_errors`; `fields` names others | egress | — (masks the response) |
 | `ManagedGuardrailEgressStage(screen, fields)`: the classifier on the same fields, one call for each different text | egress | `FirewallRefusal` |
@@ -1504,7 +1504,7 @@ Hub design note EV-01. Evaluation had three separate shapes before v1.9.0: a flo
 | Parsed output (E2A-091, E2A-098) | The model service, `RedactionStage` and `ManagedGuardrailEgressStage` masked only `text` | The texts in `structured_output` and `schema_errors` too | 6.3, 8.4, 8.7 |
 | The user's own token (E2A-090) | A gateway tool with `require_user` had no way to get it | `with gateway_user(token, tenant_id=…)`; only for a tool that declares `sends_user_token`, and only for that tenant; kept nowhere | 8.6 |
 | A route to another model (E2A-085) | Tokens and cost counted twice, with the first model's price | One record, for the model that answered | 8.4, 8.8 |
-| A failed stream (E2A-093) | No record | One record, as for a failed normal call | 8.4 |
+| A stream that failed, or finished without a closing result (E2A-093) | No record | One record | 8.4 |
 | A semantic cache hit (E2A-096) | Cost the agent the tokens of the stored call | Costs nothing | 6.3 |
 | `InMemoryTransactionalStore` (E2A-089) | Ignored the table name | Keeps rows per table | 8.17 |
 | Java agent with a model step (E2A-087) | A missing `evaluateOutput` or `fallback` was noticed after the model call | Named before it | `java/README.md` |

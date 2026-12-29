@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
-from .core import (AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
+from .core import (DLP_MARKER, AdmissionTimeout, Deadline, DeadlineExceeded, DehydrationInterrupt, ErrorClass,
                    ModelRefusal, NFRViolationError, classify_error)
 from .llm_types import ModelResult, Usage, estimate_message_tokens
 from .capabilities import capabilities_of
@@ -41,9 +41,6 @@ from ._propagation import _PropagationMixin
 # Subclasses implement ONLY vendor wire transport (the two
 # _dispatch_upstream_* hooks) — nothing else is vendor-specific.
 # ==================================================
-
-DLP_MARKER = '[REDACTED_BY_E2A_DLP]'
-
 
 def _luhn_valid(candidate: str) -> bool:
     digits = [int(c) for c in candidate if c.isdigit()]
@@ -300,9 +297,10 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             'gen_ai.usage.output_tokens': usage.get('output_tokens'),
             'e2a.usage.cache_read_tokens': usage.get('cache_read_tokens'),
             'e2a.usage.cache_write_tokens': usage.get('cache_write_tokens'),
+            'e2a.usage.estimated': usage.get('estimated'),
         }
         prices = (self._resolve_param('model_price_table', cfg, kwargs) or {}).get(model) or (route_prices or {}).get(model)
-        if prices and payload.get('status') == 'SUCCESS':
+        if prices and payload.get('status') == 'SUCCESS' and not payload.get('cached_semantic_hit'):
             inp = usage.get('input_tokens') if usage else payload.get('tokens_used', 0)
             out = usage.get('output_tokens', 0) if usage else 0
             in_price = float(prices.get('input_per_mtok') or 0)
@@ -392,7 +390,9 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                                correlation_id=correlation_id, tenant_id=tenant_id, cached_semantic_hit=True,
                                tokens_used=0, metadata=dict(meta, tokens_used=0))
                     if dlp_on:                           # an entry of an older version may hold it unmasked
-                        self.__mask_structured(hit)
+                        problems, _ = self.__mask_and_check(hit, kwargs.get('response_schema'), [])
+                        if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
+                            raise StructuredOutputInvalid('structured output does not match the schema: ' + '; '.join(problems[:3]))
                     self._log(message_log, correlation_id, 'INFO', 'llm_semantic_cache_hit',
                               latency=round(time.time() - start, 3))
                     return hit
@@ -468,8 +468,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                 count = 0
                 if 'text' in payload:
                     payload['text'], count = self._redact_sensitive(payload['text'])
-                payload['dlp_redactions'] = max(count, self.__mask_structured(payload))
-                problems = payload['schema_errors'] if problems else problems
+                problems, inside = self.__mask_and_check(payload, kwargs.get('response_schema'), problems)
+                payload['dlp_redactions'] = max(count, inside)
             self.__settle_quota(quota, dispatched, used=payload['tokens_used'])
             quota = None
             if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
@@ -645,8 +645,8 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                     used = payload['tokens_used']
                 problems = self.__check_structured(payload, schema)
                 if dlp_on:
-                    payload['dlp_redactions'] = max(redacted[0], self.__mask_structured(payload))
-                    problems = payload['schema_errors'] if problems else problems
+                    problems, inside = self.__mask_and_check(payload, schema, problems)
+                    payload['dlp_redactions'] = max(redacted[0], inside)
                 if problems and self._resolve_param('structured_output_strict', cfg, kwargs):
                     raise StructuredOutputInvalid('structured output does not match the schema: ' + '; '.join(problems[:3]))
         except DehydrationInterrupt:
@@ -674,8 +674,10 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
                       latency=round(time.time() - start, 3), chars_emitted=emitted,
                       **({'status': payload['status'], 'stop_reason': payload.get('stop_reason'),
                           'llm_tokens_used': payload['tokens_used']} if payload else {}))
-        if payload is None:                              # the adapter reported nothing about the call
-            span.set_attributes({'e2a.status': 'SUCCESS'})
+        if payload is None:                              # the adapter reported nothing about the call: estimates
+            done = {'status': 'SUCCESS', 'correlation_id': correlation_id, 'usage': {
+                'input_tokens': sum(self._estimate_tokens(m) for m in prepared), 'output_tokens': used, 'estimated': True}}
+            span.set_attributes(self.__telemetry(done, cfg, kwargs, tenant_id, telemetry_ctx))
             return
         span.set_attributes(self.__telemetry(payload, cfg, kwargs, tenant_id, telemetry_ctx))
         if include_result:
@@ -1027,6 +1029,17 @@ class BaseLLMAgentService(ABC, _PropagationMixin):
             return 0
         payload['structured_output'], count = self._redact_structured(payload['structured_output'])
         return count
+
+    def __mask_and_check(self, payload, schema, problems):
+        """Mask the parsed output, and check it again: a masked value may no longer be what the schema asks for, and
+        the caller acts on the masked one. Returns (schema errors, number of redactions)."""
+        count = self.__mask_structured(payload)
+        if problems:
+            return payload['schema_errors'], count
+        if count and self.__check_structured(payload, schema):
+            payload['schema_errors'] = [f'{p} (after the data-loss filter masked it)' for p in payload['schema_errors']]
+            return payload['schema_errors'], count
+        return [], count
 
     @staticmethod
     def __check_structured(payload, schema) -> List[str]:

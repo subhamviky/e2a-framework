@@ -189,14 +189,32 @@ class BaseGovernanceFramework(ABC):
         nested = io_config.get('io_config')
         given = [io_config.get(name), io_config.get(f'io_{name}'),
                  nested.get(name) if isinstance(nested, dict) else None, resolve_config(name, config)]
-        max_quota = next((float(limit) for limit in given if limit is not None), None)
+        max_quota = next((limit for limit in given if limit is not None), None)
         if max_quota is None:
             return
-        current_usage = state.get('cumulative_requests_in_window', 0)
-        if not current_usage < max_quota:                    # also refuses a count that is not a number (NaN)
+        limit = self.__number(max_quota)
+        if limit != limit:                                   # NaN: not a number
+            raise NFRViolationError(f'Tenant request quota: {name} is not a number: {max_quota!r}')
+        used = state.get('cumulative_requests_in_window')
+        if used is None:
+            logging.warning('%s: %s is set, but the request has no cumulative_requests_in_window: the quota is '
+                            'not checked', type(self).__name__, name)
+            return
+        count = self.__number(used)
+        if not 0 <= count:
+            raise NFRViolationError('Tenant request quota: cumulative_requests_in_window is not a count')
+        if count >= limit:
             raise NFRViolationError(
                 f"Tenant request quota exhausted. "
-                f"Used {current_usage}, Limit {max_quota:g}")
+                f"Used {count:g}, Limit {limit:g}")
+
+    @staticmethod
+    def __number(value: Any) -> float:
+        """The number, also when it stands in a text; NaN for anything else."""
+        try:
+            return float('nan') if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError, OverflowError):
+            return float('nan')
 
     def __trigger_dehydration(self, state: Dict[str, Any], config: Dict[str, Any], **kwargs) -> None:
         correlation_id = kwargs.get('correlation_id', state.get('correlation_id'))
@@ -478,7 +496,8 @@ class BaseOrchestrator(ABC, _PropagationMixin):
         """Stable hash of the command's business content; the same key with
         a different fingerprint is a CONFLICT, never a replay."""
         volatile = {'correlation_id', 'idempotency_key', 'message_log', 'failed_keys', 'deadline',
-                    'status', 'result', 'outcome', 'conflict', *_APPROVAL_FIELDS}
+                    'status', 'result', 'outcome', 'conflict', 'cumulative_requests_in_window',     # v1.28.0: the edge counts on
+                    *_APPROVAL_FIELDS}
         body = {k: v for k, v in state.items() if k not in volatile}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
