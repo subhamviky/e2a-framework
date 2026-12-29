@@ -33,8 +33,8 @@ tr.long { break-inside: auto } th, td { border: 1px solid #cbd8df; padding: 4px 
 td code, th code { font-size: 7.6pt } table.wide { font-size: 7.4pt } table.wide code { font-size: 6.7pt }
 blockquote { margin: .9em 0; padding: 6px 12px; border-left: 4px solid #1f3864; background: #eef5f7 }
 figure, p.figure { margin: 1em 0; text-align: center; break-inside: avoid } img, svg { max-width: 100%; max-height: 225mm }
-p.figure { color: #44525f; font-size: 8.8pt } p.figure img { display: block; margin: 0 auto 5px }
-td.short { white-space: nowrap } nav { break-after: page } nav > ul { columns: 2; column-gap: 9mm } nav > ul > li { break-inside: auto }
+p.keep { break-after: avoid } p.figure { color: #44525f; font-size: 8.8pt } p.figure img { display: block; margin: 0 auto 5px }
+td.short { white-space: nowrap } nav { margin-bottom: 1.5em } nav > ul { columns: 2; column-gap: 9mm } nav > ul > li { break-inside: auto }
 nav ul { list-style: none; padding-left: 0; margin: 0 } nav ul ul { padding-left: 16px }
 nav li { margin: 2px 0; font-size: 9.2pt } nav > ul > li { margin-top: 5px; font-weight: bold } nav li { break-inside: avoid-column } nav li li { font-weight: normal }
 """
@@ -64,7 +64,7 @@ def html_of(repo, conf, entry):
     page = BeautifulSoup('<main></main>', 'html.parser')
     sources = entry['sources']
     single = len(sources) == 1
-    prefix = {source: '' if single else re.sub(r'\W+', '-', source).lower() + '--' for source in sources}
+    prefix = {source: '' if single else f's{number}--' for number, source in enumerate(sources)}
     for source in sources:
         text = (repo / source).read_text(encoding='utf-8')
         part = BeautifulSoup(run('pandoc', '-f', 'gfm', '-t', 'html5', '--no-highlight', '--wrap=none', input=text), 'html.parser')
@@ -101,8 +101,13 @@ def html_of(repo, conf, entry):
             caption = parent.find_next_sibling()
             if image.get('alt') and not (caption and caption.name == 'p' and image['alt'][:25] in caption.get_text()):
                 parent.append(image['alt'])
+            elif caption and caption.name == 'p' and caption.get_text().startswith('Figure'):
+                parent['class'] = 'figure keep'
     for table in page.find_all('table'):
         rows = table.find_all('tr')
+        before = table.find_previous_sibling()
+        if before and before.name == 'p' and len(before.get_text()) < 160:
+            before['class'] = 'keep'
         if table.thead and not table.thead.get_text(strip=True):
             table.thead.decompose()
         if rows and len(rows[0].find_all(['td', 'th'])) > 6:
