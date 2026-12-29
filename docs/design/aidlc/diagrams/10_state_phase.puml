@@ -6,10 +6,12 @@ state "Not run — no side effect" as NR {
   state "SKIPPED_IDEMPOTENT (success)\nSKIPPED_IN_PROGRESS\nREJECTED_CONFLICT\nRECOVERY_REQUIRED\nFAILED_FINAL" as DUP
   state "REJECTED_OVERLOAD" as OV
   state "REJECTED_INVALID" as INV
+  state "AWAITING_APPROVAL" as AP
 }
 QUEUED --> DUP : claim ≠ CLAIMED
-QUEUED --> INV : requested phase cannot run\n(checked before the claim)
+QUEUED --> INV : requested phase or Phase C check\ncannot run (before the claim)
 QUEUED --> OV : admission timeout
+QUEUED --> AP : the gate waits for a person
 QUEUED --> FAILED_G2C_P0 : Phase A reports failure
 QUEUED --> G2C_P0_DONE : Phase A ok
 G2C_P0_DONE --> FAILED_A2C : no dev_request, invalid\ndev_request, or Phase B errors

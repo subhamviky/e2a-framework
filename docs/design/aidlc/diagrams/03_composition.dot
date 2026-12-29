@@ -11,7 +11,7 @@ digraph G {
     dpw -> gen -> p0 -> dr;
   }
   subgraph cluster_b { label=<<b>Phase B — A2C (only if a2c_sdlc.enabled)</b>>; style=rounded; color="#0F7C8C"; fontcolor="#0F5C66";
-    sw [label="SDLCWorkflow.execute(dev_request, config)\n(signature inferred — documented exception)"];
+    sw [label="SDLCWorkflow.execute(dev_request, config)\n(validated first)"];
     ag [label="RequirementsAgent → CodeGenAgent → IaCAgent\n→ CICDAgent → CodeCriticAgent ≥ 0.75"];
     sw -> ag;
   }

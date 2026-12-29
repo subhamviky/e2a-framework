@@ -867,6 +867,7 @@ Two concurrent builds in the same repository may both depend on one shared abstr
 | `tenant_build_max_inflight` | config / env `TENANT_BUILD_MAX_INFLIGHT`      | `2`    | `_BuildAdmission.acquire()` — concurrent builds per tenant |
 | `permit_timeout`        | config / env `LLM_PERMIT_TIMEOUT`                  | `5.0`  | `_BuildAdmission.acquire()` — bounded admission wait, capped by the deadline; also the LLM gateway permit wait |
 | `idempotency_lease_seconds` | config / env `IDEMPOTENCY_LEASE_SECONDS`      | `300`  | `claim()` — floor for the lease of an `IN_PROGRESS` build (the effective lease is max(this, remaining deadline + 60 s)); an expired claim needs reconciliation. Set it longer than the longest expected build |
+| `secret_scan_paths`     | config                          | —                                   | `[]` turns the built-in secret scan of Phase C off; other values have no effect here: the scan reads the files that Phase A reports (v1.28.0) |
 | `request_deadline_seconds` | config / env `REQUEST_DEADLINE_SECONDS`        | `0` (none) | `execute_pipeline()` — origin of the deadline checked before each phase |
 
 ## 9. Error Handling & DLQ Semantics
@@ -967,7 +968,7 @@ Evidence names are checks in `smoke_test_aidlc_concurrency.py` unless stated. Ro
 | X-7 | Lease sizing | Lease outlives the deadline | `X-7 build lease outlives the deadline` |
 | X-8 | Copy semantics | A2C gets a copy; the build result is not enriched | `X-8 A2C gets a copy: the build result is not enriched` |
 | X-11 | Phase C failure after Phase A | Reference released; outputs kept; opt-in deletes an orphaned base once | `X-11 Phase C failure after Phase A releases the reference`; `X-11 sole creator, opt-in: orphaned base deleted once` |
-| — | End to end over the real G2C, P0 and A2C: `E2A_VERIFIED`, P0 inline, A2C artifacts in the P0 workspace, one ownership record written by G2C | `smoke_test_aidlc_integration.py` (a2c-framework, 15 checks) |
+| — | End to end over the real G2C, P0 and A2C: `E2A_VERIFIED`, P0 inline, A2C artifacts in the P0 workspace, one ownership record written by G2C | `smoke_test_aidlc_integration.py` (a2c-framework, 18 checks) |
 | — | Retry replays outputs that still exist; a new project never replays a deleted shared base (typed `recovery_required`) | `smoke_test_aidlc_integration.py` |
 | — | Build burst across the fleet | Admitted builds ≤ `replicas × build_max_inflight`; no tenant starved | *load* |
 | — | Crash mid-build, then reconciliation | Claim expires to `RECOVERY_REQUIRED`; no blind rebuild | *load* (claim semantics: `expired claim -> RECOVERY_REQUIRED, never blind re-execution`) |

@@ -14,7 +14,7 @@
 | Document type | Design Document (HLD + LLD) |
 | Author | Subham Gupta, Principal Platform Architect |
 | Source baseline | `subhamviky/e2a-framework` `v1.2.0` — `reference/ai_dlc_pipeline.py` and the shared contracts it imports through `e2a_base` from the `e2a` package; composes `subhamviky/a2c-framework` `v1.2.0` (G2C, P0 and A2C implementations) |
-| Date | 21 December 2026 (Section 5.8: changes after the build, A2C v1.10.0); 21 November 2026 (E2A v1.9.1: failure outcomes, Sections 6.2 and 10.3; E2A v1.2.0 and A2C v1.2.0 on 13 November 2026; baseline 8 November 2026) |
+| Date | 29 December 2026 (E2A v1.28.0: read against the code again); 21 December 2026 (Section 5.8: changes after the build, A2C v1.10.0); 21 November 2026 (E2A v1.9.1: failure outcomes, Sections 6.2 and 10.3; E2A v1.2.0 and A2C v1.2.0 on 13 November 2026; baseline 8 November 2026) |
 | Status | Aligned to the current reference implementation |
 
 ## Current implementation and release context
@@ -49,7 +49,7 @@ This document covers the problem and motivation (Section 2), use cases (Section 
 
 | Label | Meaning |
 |---|---|
-| **Implemented** | In `reference/ai_dlc_pipeline.py` and exercised by `smoke_test_aidlc_concurrency.py` (26 checks, stubbed G2C/A2C) and by `smoke_test_aidlc_integration.py` in `a2c-framework` (15 checks, real G2C, P0 and A2C modules). |
+| **Implemented** | In `reference/ai_dlc_pipeline.py` and exercised by `smoke_test_aidlc_concurrency.py` (33 checks, stubbed G2C/A2C) and by `smoke_test_aidlc_integration.py` in `a2c-framework` (18 checks, real G2C, P0 and A2C modules). |
 | **Hook** | A protected method with a reference body that a deployment overrides (compensation actions, object deletion, static-pipeline stages). |
 | **Reused** | A G2C, P0, A2C or E2A class called through its published entry point. |
 | **Runtime obligation** | Provided by the platform (push delivery, status stream, saga engine, Git operations). |
@@ -121,7 +121,7 @@ No existing class closes the gap between G2C's output (classes and scaffold) and
 | UC-5 | Tenant at build cap | Admission wait expires | `REJECTED_OVERLOAD`; claim released; caller retries |
 | UC-6 | Phase B fails | No `dev_request`, failed validation, or critic below threshold after retries | `FAILED_A2C`; A2C files and branch reverted; scaffold and classes kept |
 | UC-7 | Phase C fails after A2C | Static scan / tests / contract check fails | Staged A2C commit reverted; scaffold and classes kept |
-| UC-8 | Phase A fails | Generator or scaffold failure | Unsettled scaffold and inherited class deleted; this build's reference on the shared abstract class released |
+| UC-8 | Phase A fails | Generator or scaffold failure | The scaffold and inherited class that this run reports as its own failed work deleted, if the project implements the hooks; this build's reference on the shared abstract class released |
 | UC-9 | Concurrent builds share an abstract class | G2C registers a reference per build | Artifact survives while any referrer remains; deleted at most once, only if deletion is enabled and the creating build releases last |
 | UC-10 | Worker lost mid-build | Claim lease expires | `RECOVERY_REQUIRED`; last phase reached is in durable state; no blind rebuild |
 | UC-11 | A2C requested without an inherited generator | `a2c_sdlc.enabled` with `harness.generator_type` not `e2a_inherited` or `a2c_inherited` | `REJECTED_INVALID` before any claim or side effect |
@@ -139,7 +139,7 @@ No existing class closes the gap between G2C's output (classes and scaffold) and
 
 1. **Compose through public entry points only** — `generate()`, `execute()`, `run_pipeline()`; never protected hooks from outside a class.
 2. **P0 is inline** — `bootstrap()` runs inside G2C's inherited-class generator; the orchestrator never calls it and never rebuilds the `dev_request`.
-3. **Duplicates and overload are outcomes, not failures** — they never reach the DLQ or the compensator.
+3. **Duplicates and overload are outcomes, not failures** — they never reach the DLQ or the compensator. A gate that waits for an approval is one too (v1.22.0).
 4. **Settle after cleanup** — the claim is settled only after compensation, so a key is never claimable while its artifacts are being removed.
 5. **Compensate only what this build produced** — scoped by build, phase-aware; never delete an output whose producing step settled as succeeded; shared artifacts protected by compare-and-set ownership.
 6. **Model access is shared and governed** — every phase reaches models only through `config['llm_service']`.
@@ -159,7 +159,7 @@ No existing class closes the gap between G2C's output (classes and scaffold) and
 | INV-08 | A completed build never loses its artifacts to a sibling's compensation. | Completed builds keep their reference; a failed build releases only its own |
 | INV-09 | The claim is settled after compensation. | Order inside `finally` |
 | INV-10 | Phase B runs only when requested; when requested, a valid `dev_request` must exist or the build fails as `FAILED_A2C`. | Guard and validation before `SDLCWorkflow.execute()` |
-| INV-11 | A request that enables A2C without an inherited generator is rejected before the claim. | `__request_problem()` |
+| INV-11 | A request that enables A2C without an inherited generator, names two tenants, or has no working Phase C check is rejected before the claim. | `__request_problem()`, `__static_pipeline_problem()` |
 | INV-12 | Compensation never deletes the output of a step whose claim settled as succeeded. | `compensate()` phase branches. Since v1.22.0 it runs only when this run started Phase A, and it deletes only what this run reports as its own failed work |
 
 ## 5. High-Level Design
@@ -293,10 +293,12 @@ The gate is the same for every author, so the profile's guarantees do not depend
 |---|---|
 | `success` | `True` only for `E2A_VERIFIED` and `SKIPPED_IDEMPOTENT`. |
 | `phase_reached` | See Table in Section 6.4. |
+| `tenant_id` | The build's tenant, or `-`. |
 | `generator_result` | G2C `GeneratorResult` (includes `abstract_class_path`, `abstract_class_generated_fresh`, `scaffold_result`). |
 | `dev_request`, `sdlc_result` | A2C input and returned `DevRequest` (with `critic_report`, `errors`). |
 | `pipeline_report` | `BasePipeline` report from Phase C. |
 | `message_log`, `failed_keys`, `errors` | Telemetry, failure keys, error messages. |
+| `compensation` | After a failure: `{phase_compensated, actions}`. An action `..._not_implemented` means that the files are still there. |
 | `retryable` | v1.9.1, on every failure (since v1.23.0 also `False` when G2C or P0 answers `critic_threshold_not_met`, `failed_final`, `conflict` or `recovery_required`): whether resending the same request can pass (`e2a.is_retryable`). `False` for an invalid request (`REJECTED_INVALID`), a claim that refuses the request (`REJECTED_CONFLICT`, `FAILED_FINAL`, `RECOVERY_REQUIRED`; v1.28.0), a policy error or refusal that says it is final, and an invalid value, type or permission (a Phase C failure is one). |
 | `failure` | v1.9.1, when an exception ended the build: `{error, retryable}` (the exception's type). |
 | `build_key`, `generator_key` (alias), `correlation_id`, `trace_id`, `latency_ms` | Identity and timing (`trace_id` = `correlation_id`). |
@@ -313,7 +315,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 
 | Value | Meaning | `success` | Compensation |
 |---|---|---|---|
-| `QUEUED` | Initial; also the value if an exception occurs before Phase A completes | — | Unsettled scaffold, inherited class, this build's reference |
+| `QUEUED` | Initial; also the value if an exception occurs before Phase A completes | — | If Phase A started: its own failed scaffold and class, as far as Phase A reported them; this build's reference |
 | `G2C_P0_DONE` | Phase A succeeded | — | Keep scaffold and classes; release this build's reference |
 | `A2C_DONE` | Phase B succeeded | — | Revert staged A2C commit; release reference |
 | `E2A_VERIFIED` | Phase C passed | True | — |
@@ -323,7 +325,8 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `SKIPPED_IN_PROGRESS` | Claim `IN_PROGRESS` | False | none |
 | `REJECTED_CONFLICT` | Claim `CONFLICT` | False (`retryable: false`, v1.28.0) | none |
 | `RECOVERY_REQUIRED`, `FAILED_FINAL` | Claim outcomes | False (`retryable: false`, v1.28.0; for `RECOVERY_REQUIRED` until somebody settles the claim) | none |
-| `REJECTED_INVALID` | A requested phase cannot run; checked before the claim | False | none |
+| `AWAITING_APPROVAL` | The governance gate waits for a person (v1.22.0) | False (`retryable: true`) | none |
+| `REJECTED_INVALID` | A requested phase cannot run, two tenants are named, or a Phase C check is missing; checked before the claim | False (`retryable: false`) | none |
 | `REJECTED_OVERLOAD` | Admission timeout | False | none |
 
 ### 6.5 Propagation fields
@@ -353,6 +356,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `governance_engine`, `observability_engine`, `llm_service` | — | E2A engines and the inference gateway. |
 | `static_pipeline` | — (required) | Phase C implementation: a subclass of `AIDLCStaticPipeline` with its three checks. Without it, or with a check missing, the build is `REJECTED_INVALID` (v1.23.0). |
 | `saga_compensator` | `AIDLCSagaCompensator()` | Compensation implementation. |
+| `secret_scan_paths` | — | `[]` turns the built-in secret scan of Phase C off. Other values have no effect here: since v1.28.0 the scan reads what Phase A reports (`project_root`, `generated_files`, `abstract_class_path`). |
 | `build_max_inflight`, `tenant_build_max_inflight` | 4, 2 | Admission caps. |
 | `permit_timeout` | 5.0 s | Admission wait (shared key with the gateway permit). |
 | `request_deadline_seconds` | 0 (none) | Deadline origin. |
@@ -403,15 +407,17 @@ The gate is the same for every author, so the profile's guarantees do not depend
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `execute_pipeline` | entry | `(request, config=None, correlation_id=None, **kw) → AIDLCPipelineResult` | Fixed sequence (Section 9.1): resolve IDs, build key, tenant, deadline → request check (`REJECTED_INVALID`) → governance gate → claim `aidlc:<build_key>` (typed short-circuits) → admission → Phase A → Phase B (conditional, validated) → Phase C → `E2A_VERIFIED`. `AdmissionTimeout` → `REJECTED_OVERLOAD`; other exceptions → `failed_keys`, `errors`. `finally`: release slot; if `failed_keys`: DLQ + compensation; settle claim (complete on success, else retryable fail); telemetry; latency. Never raises. |
+| `execute_pipeline` | entry | `(request, config=None, correlation_id=None, **kw) → AIDLCPipelineResult` | Fixed sequence (Section 9.1): resolve IDs, build key, tenant, deadline → request and Phase C check (`REJECTED_INVALID`) → governance gate → claim `aidlc:<build_key>` (typed short-circuits) → admission → Phase A → Phase B (conditional, validated) → Phase C → `E2A_VERIFIED`. `AdmissionTimeout` → `REJECTED_OVERLOAD`; other exceptions → `failed_keys`, `errors`. `finally`: release slot; if `failed_keys`: DLQ + compensation; settle claim (complete on success, else retryable fail; `UNKNOWN` when the clean-up itself failed); telemetry; latency. Failures are results, not exceptions. |
 | `_log` | helper | `(message_log, cid, level, event, **fields)` | Structured log entry. |
 | `_send_to_dlq` | helper | `(failed_keys, config, **kw)` | Dispatch to `dlq_queue_url`. |
 | `_handle_error` | default | `(error, request, result, config, **kw)` | Log and append to `result['errors']`. |
 | `__generate_key` | template | `(request) → str` | `build_key`: `project_name:runtime:build_tool:platform` from `context` (`?` for missing parts). |
-| `__fingerprint` | template | `(request) → str` | SHA-256 of `context` and `a2c_sdlc`. |
+| `__fingerprint` | template | `(request) → str` | SHA-256 of all four panels (`context`, `harness`, `prompt`, `a2c_sdlc`), without what only says where or how long: deadline, output path, tenant and correlation id (v1.22.0). |
 | `__persist_state` | template | `(result, phase, config)` | Read version, `put_if_version` the record; not committed → `ConcurrencyConflict`. No-op without a store. |
-| `__request_problem` | template | `(request) → str \| None` | Returns a message when `a2c_sdlc.enabled` and `harness.generator_type` is not `e2a_inherited` or `a2c_inherited`; the build then ends as `REJECTED_INVALID` before the claim. |
-| `__trigger_compensation` | template | `(result, config, correlation_id)` | `config['saga_compensator']` or default → `compensate()`. |
+| `__request_problem` | template | `(request) → str \| None` | Returns a message when `a2c_sdlc.enabled` and `harness.generator_type` is not `e2a_inherited` or `a2c_inherited`, or when a panel names another tenant than the build (v1.22.0); the build then ends as `REJECTED_INVALID` before the claim. |
+| `__static_pipeline_problem` | template | `(config) → str \| None` | `static_pipeline` is missing, or one of its three checks is not implemented (v1.23.0). |
+| `__scan_paths` | template | `(generator_result, config) → list` | The files of this build for the secret scan of Phase C (v1.28.0, E2A-095): never a folder of the service that runs the build. Without a reported file the scan is left to `_run_static_security_scans()`. |
+| `__trigger_compensation` | template | `(result, config, correlation_id)` | `config['saga_compensator']` or default → `compensate()`. `False` when the clean-up raised: the result then has both errors and `retryable: false`, and the claim becomes `UNKNOWN` (v1.22.0). |
 
 Phase A request construction: `g2c_request = harness + {scaffold: context} + prompt`, plus `tenant_id` and `deadline_ms` (the deadline's remaining time). When `artifact_store` is bound, `g2c_config['artifact_registry']` is an `_ArtifactRegistryAdapter` over it, so G2C registers shared-class references in the build's own store; the orchestrator registers nothing itself. When `a2c_sdlc.enabled`, `g2c_config['a2c'] = {enabled, project_type, mandatory_nfrs, target_cloud ('aws' default), context: prompt.user_prompt}` so P0's `bootstrap()` builds the `dev_request` inline. Phase B reads `generator_result.scaffold_result.dev_request`. If A2C is enabled and there is none, the build ends as `FAILED_A2C`. Otherwise the request gets the build's `tenant_id`, is validated by `a2c_validation_service` (default `DevPlatformValidationService`, failure → `FAILED_A2C`), and `SDLCWorkflow.execute()` receives a deep copy.
 
@@ -436,7 +442,7 @@ Phase A request construction: `g2c_request = harness + {scaffold: context} + pro
 
 | Hook | Reference behaviour | Deployment duty |
 |---|---|---|
-| `_run_static_security_scans` | raises (v1.23.0) | SAST and secret detection on the generated repository in the object store. |
+| `_run_static_security_scans` | raises (v1.23.0) | SAST and secret detection on the generated repository in the object store. Before it, `BasePipeline` scans the files of the build for well-known key shapes. |
 | `_execute_test_suite` | raises (v1.23.0) | Run the generated project's `tests/` in an ephemeral build container. |
 | `_verify_scaffold_contracts` | raises (v1.23.0) | Check the generated classes. Since v1.2 the base default runs the `e2a.conformance` rules over `conformance_paths` (findings in `self.conformance_findings`); it no longer requires one public method per class. |
 | `_run_rag_eval` | `1.0` | No-op — no RAG on this profile's path. |
@@ -457,7 +463,7 @@ Phase A request construction: `g2c_request = harness + {scaffold: context} + pro
 
 | Method | Kind | Signature → returns | Contract |
 |---|---|---|---|
-| `compensate` | entry | `(result, config=None, correlation_id=None, **kw) → dict` | By `phase_reached`: `QUEUED`/`FAILED_G2C_P0` → delete the scaffold only if P0 did not succeed, delete the inherited class, release the reference; `G2C_P0_DONE` → keep scaffold and classes, release the reference; `FAILED_A2C` → delete A2C artifacts, revert branch, release the reference; `A2C_DONE` → revert branch, release the reference. Always `_route_to_dlq()`. Returns `{phase_compensated, actions}`. |
+| `compensate` | entry | `(result, config=None, correlation_id=None, **kw) → dict` | By `phase_reached`: `QUEUED`/`FAILED_G2C_P0` → delete the scaffold and the inherited class only if this run reports them as its own failed work (not a replay, not another run's claim; v1.22.0), release the reference; `G2C_P0_DONE` → keep scaffold and classes, release the reference; `FAILED_A2C` → delete A2C artifacts and revert the branch, unless A2C did nothing in this run, release the reference; `A2C_DONE` → revert branch, release the reference. Always `_route_to_dlq()`. Returns `{phase_compensated, actions}`. |
 | `_delete_abstract_class_if_orphaned` | template | `(result, config) → str` | CAS loop (≤ 8): remove this build's key — G2C's `generator_key` — from `refs`. Orphan = `compensation_delete_orphan_abstract` is set, refs empty, `created_by` equals this build's key, not yet deleted; `deleted` is committed in the same write and only the committing caller calls `_delete_object()`. Without a `_delete_object()` of the project nothing is deleted or marked: `abstract_class_delete_not_implemented` (v1.23.0). Returns `abstract_class_orphan_deleted`, `abstract_reference_released` or `abstract_class_untouched` (no record, or this build holds no reference); exhausted retries → `ConcurrencyConflict`. |
 | `_delete_object` | hook | `(path, config)` | Delete from the object store. |
 | `_delete_scaffold`, `_delete_inherited_class`, `_delete_a2c_artifacts`, `_revert_git_branch` | hook | `(result, config) → str` | Object-store deletes under the `build_key` prefix; Git branch revert. The reference bodies delete nothing and return `..._not_implemented` (v1.23.0); return `..._deleted` only after a real deletion. |
@@ -554,7 +560,9 @@ Figure 5 shows the end-to-end path across tiers; Figure 11 shows the orchestrato
 
 ### 10.3 Error routing
 
-`__request_problem()` returns `REJECTED_INVALID` before the claim. `AdmissionTimeout` is caught first and is overload, not failure. Non-`CLAIMED` claims return before any phase. Everything else — G2C or A2C failure, a missing or invalid `dev_request` (`FAILED_A2C`), Phase C failure (raised as `ValueError` with the report's error), an expired deadline (`DeadlineExceeded` at a phase boundary), a `ConcurrencyConflict` from the state or artifact store — appends `generator_key` to `failed_keys`, is dead-lettered and compensated by phase. The claim is then settled retryable, so a corrected retry starts from a clean slate.
+`__request_problem()` returns `REJECTED_INVALID` before the claim. `AdmissionTimeout` is caught first and is overload, not failure. Non-`CLAIMED` claims return before any phase. Everything else — G2C or A2C failure, a missing or invalid `dev_request` (`FAILED_A2C`), Phase C failure (raised as `ValueError` with the report's error), an expired deadline (`DeadlineExceeded` at a phase boundary), a `ConcurrencyConflict` from the state or artifact store — appends `generator_key` to `failed_keys`, is dead-lettered and compensated by phase. The claim is then settled retryable, so a corrected request can build. If the clean-up itself fails, the claim becomes `UNKNOWN` instead, and a person settles it (v1.22.0).
+
+**What the clean-up leaves.** The reference compensator deletes no files: its hooks answer `..._not_implemented`, and `result['compensation']['actions']` says so. The claim is released all the same. Holding it would block the project for good, because only a project can delete its files. So a retry of the same project finds those files in its folder. Implement the hooks (Section 12) to start clean.
 
 Since v1.9.1 the result says whether the *same* request can pass: `result['retryable']` (and `result['failure'] = {error, retryable}` for an exception), decided by `e2a.is_retryable`, and the dead-letter entry carries the same flag. The claim stays retryable on purpose: its key is the project (`project_name:runtime:build_tool:platform`), not the request, so a `FAILED_FINAL` claim would answer the developer's corrected request (a new fingerprint) with `CONFLICT` for good. A caller or queue reads `retryable` and does not resend a request that fails the same way every time; `aidlc-build` (A2C v1.6.0) reports it with a next step.
 
@@ -591,7 +599,7 @@ Fleet build capacity = replicas × `build_max_inflight`; per-tenant capacity = `
 
 ### 11.4 Observability
 
-One `message_log` per build, streamed live to the developer through T4 and shipped once to `record_telemetry()`. Key events: `pipeline_skipped_idempotent`, `pipeline_duplicate` (with claim status), `pipeline_rejected_overload` (WARN), `pipeline_rejected_invalid` (WARN), `phase_a_complete` (success), `phase_b_complete` (critic score), plus the static pipeline's stage events and the gateway's inference events under the same `correlation_id`.
+One `message_log` per build, streamed live to the developer through T4 and shipped once to `record_telemetry()`. Key events: `pipeline_skipped_idempotent`, `pipeline_duplicate` (with claim status), `pipeline_rejected_overload` (WARN), `pipeline_rejected_invalid` (WARN), `pipeline_paused`, `phase_a_complete` (success), `phase_b_complete` (critic score), plus the static pipeline's stage events and the gateway's inference events under the same `correlation_id`.
 
 ## 12. Extension Guide
 
@@ -618,7 +626,7 @@ result = AIDLCPipelineOrchestrator(config).execute_pipeline(request, config)
 
 ## 13. Verification
 
-Two suites cover the profile. `smoke_test_aidlc_concurrency.py` in `e2a-framework` passes 26 checks with G2C and A2C stubbed to the real contracts. `smoke_test_aidlc_integration.py` in `a2c-framework` passes 15 checks against the real G2C, P0 and A2C modules. Both use in-memory stores and a deterministic template mode, with no live gateway, store or load. Gateway behaviour is proven in the core smoke tests.
+Two suites cover the profile. `smoke_test_aidlc_concurrency.py` in `e2a-framework` passes 33 checks with G2C and A2C stubbed to the real contracts. `smoke_test_aidlc_integration.py` in `a2c-framework` passes 18 checks against the real G2C, P0 and A2C modules. Both use in-memory stores and a deterministic template mode, with no live gateway, store or load. Gateway behaviour is proven in the core smoke tests.
 
 | ID | Scenario | Evidence |
 |---|---|---|
@@ -702,13 +710,13 @@ Changes after the build (Section 5.8) are covered in `a2c-framework` by `smoke_t
 
 | Goal / invariant | Element | Anchor (`reference/ai_dlc_pipeline.py`) |
 |---|---|---|
-| G-1, INV-01/02 | Claim key and fingerprint | L236, L270–281 |
-| G-2, INV-03/04 | `_BuildAdmission.acquire` | L157–200 |
-| INV-05 | Overload and duplicate branches | L275–290, L398–405 |
-| G-3, INV-06 | `__persist_state` | L443 |
-| G-4, INV-07/08/12 | `_ArtifactRegistryAdapter`, `compensate`, `_delete_abstract_class_if_orphaned` | L498, L542, L586 |
-| INV-09 | Settlement after compensation in `finally` | L408–420 |
-| INV-10 | Phase B guard, validation and copy | L347–372 |
-| INV-11 | `__request_problem` and early return | L247, L463 |
-| G-5 | `AIDLCStaticPipeline` (no `run_pipeline` override) | L108 |
-| Phase A request construction | `g2c_request`, `artifact_registry`, `g2c_config['a2c']` | L298–326 |
+| G-1, INV-01/02 | Claim key and fingerprint | L255, L496 |
+| G-2, INV-03/04 | `_BuildAdmission.acquire` | L190 |
+| INV-05 | Overload and duplicate branches | L296, L440 |
+| G-3, INV-06 | `__persist_state` | L503 |
+| G-4, INV-07/08/12 | `_ArtifactRegistryAdapter`, `compensate`, `_delete_abstract_class_if_orphaned` | L600, L670, L719 |
+| INV-09 | Settlement after compensation in `finally` | L464 |
+| INV-10 | Phase B guard, validation and copy | L379–L400 |
+| INV-11 | `__request_problem`, `__static_pipeline_problem` and early return | L267, L523, L536 |
+| G-5 | `AIDLCStaticPipeline` (no `run_pipeline` override) | L120 |
+| Phase A request construction | `g2c_request`, `artifact_registry`, `g2c_config['a2c']` | L324–L353 |

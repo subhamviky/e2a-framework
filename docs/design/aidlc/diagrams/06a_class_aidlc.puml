@@ -12,6 +12,8 @@ class AIDLCPipelineOrchestrator <<Tier 2 · composing orchestrator>> {
   -__fingerprint(request) : str
   -__persist_state(result, phase, config)
   -__request_problem(request) : str | None
+  -__static_pipeline_problem(config) : str | None
+  -__scan_paths(generator_result, config) : list
   -__trigger_compensation(result, config, correlation_id)
 }
 class _BuildAdmission <<internal>> {
@@ -37,9 +39,9 @@ class AIDLCSagaCompensator <<Tier 5 logic>> {
 }
 class AIDLCStaticPipeline <<Phase C>> {
   +required_artifact_matrix = []
-  #_run_static_security_scans()  real
-  #_execute_test_suite()  real
-  #_verify_scaffold_contracts()  real
+  #_run_static_security_scans()  the project's
+  #_execute_test_suite()  the project's
+  #_verify_scaffold_contracts()  the project's
   #_run_rag_eval() = 1.0  no-op
   #_compile_artifact() / _run_dynamic_security_checks()  no-op
   #_execute_deployment_rollout()  no-op
