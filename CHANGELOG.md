@@ -2,6 +2,10 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## Unreleased
+
+- **The neutrality tests know Grok.** Neither the core nor the adapters may import `xai_sdk`, and the core may not compare a value with `grok`, `xai` or `spacexsi`. The code of both packages did not change.
+
 ## v1.28.0 • Every text is screened, parsed output is masked, and a model call is counted once
 
 `e2a-framework` 1.28.0 and e2a-java 1.28.0. `e2a-adapters` stays at 1.17.0: its code did not change. **Several checks are stricter, and some reports will show lower numbers. Read "To upgrade" first.**

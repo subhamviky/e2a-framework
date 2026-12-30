@@ -112,8 +112,8 @@ pick the extras you need).
 Every adapter passes the port contract kit, `e2a.port_contract`.
 
 **Managed AI services (a separate repository):** models, embeddings, vector search, rerankers,
-guardrails and agent runtimes from Anthropic, OpenAI, Google and Meta, on AWS, Azure and Google
-Cloud, live in [e2a-managed-providers](https://github.com/subhamviky/e2a-managed-providers). Its
+guardrails and agent runtimes from Anthropic, OpenAI, Google, Meta and SpaceXSI (Grok), on AWS, Azure and
+Google Cloud, live in [e2a-managed-providers](https://github.com/subhamviky/e2a-managed-providers). Its
 profiles extend the cloud profiles above and pass E2A's model contract (`check_llm_service`).
 They are kept apart from E2A because they change at the providers' pace, while E2A stays
 vendor-neutral (`tests/test_neutrality.py`).
