@@ -434,7 +434,7 @@ Table 10 is the state at v1.2.
 | Adapters | `1.17.0`, in the core tag `v1.28.0` | — |
 | e2a-java | `1.28.0`, in the core tag `v1.28.0` | — |
 | Orchestration (optional) | `v0.6.1` | core `v1.28.0` |
-| Managed providers (optional) | `v0.7.0` | core `v1.28.0`, adapters `1.17.0` |
+| Managed providers (optional) | `v0.8.0` | core `v1.28.0`, adapters `1.17.0` |
 | A2C, with P0 and G2C | `v1.21.0` | core `v1.28.0` |
 
 The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier combinations.

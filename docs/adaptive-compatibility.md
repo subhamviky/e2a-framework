@@ -7,7 +7,7 @@ V1.12.0 introduced opt-in contracts to E2A. The fixed agent and workflow paths r
 | Consumer | Released pins |
 |---|---|
 | Current Python core | E2A framework tag `v1.28.0`, with adapters `1.17.0` from the same tag. |
-| Current pair with orchestration or managed providers | E2A framework tag `v1.28.0`, optional orchestration `v0.6.1` and managed providers `v0.7.0`. Both pin that core tag. `converse()` of orchestration needs core `v1.27.0` or newer for `run_turn()`. |
+| Current pair with orchestration or managed providers | E2A framework tag `v1.28.0`, optional orchestration `v0.6.1` and managed providers `v0.8.0`. Both pin that core tag, and so does managed providers `v0.7.0`, which has no Grok profiles. `converse()` of orchestration needs core `v1.27.0` or newer for `run_turn()`. |
 | The pairs before | `v1.27.0` with orchestration `v0.6.0` and managed providers `v0.6.1`; `v1.25.0` with orchestration `v0.5.4` and managed providers `v0.6.0`; `v1.23.0` with orchestration `v0.5.3` and managed providers `v0.5.0`. No release of theirs pins `v1.24.0` or `v1.26.0`. |
 | Managed providers, earlier pairs | `v0.2.7` pins the core and adapter Git sources at `v1.18.0`. The adapter package version at that tag remains `1.13.0`. Its Gemini extra CI installs orchestration `v0.4.1`. `v0.2.6` with orchestration `v0.3.1` remains the pair for E2A `v1.16.0`. |
 | Finance assistant (checked at the `v1.27.0` adoption) | E2A `v1.27.0`, orchestration `v0.6.0` and optional managed providers `v0.6.1`. It composes through `bindings_from_profile`. |
