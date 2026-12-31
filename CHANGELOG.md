@@ -2,6 +2,10 @@
 
 All notable changes to the E2A framework documents and reference code.
 
+## Unreleased
+
+- **The coding standard names two convention profiles, `e2a-default` and `custom`.** Names follow Python and Java style. A2C removes `prefix-style` in the release after v1.24.0. No code change in this package.
+
 ## v1.29.0 • The hooks' output log is `agent_log`, and a build records its coding convention
 
 `e2a-framework` 1.29.0 and e2a-java 1.29.0 (its code did not change). `e2a-adapters` stays at 1.17.0.
