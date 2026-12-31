@@ -4,7 +4,7 @@ How code is written in the E2A family: the framework, A2C, and the services buil
 
 The [engineering constitution](constitution.md) states the principles a test enforces. This page states how code is written. Where the two differ, the constitution wins.
 
-**What is checked by a tool today.** The naming, state and type rules below are reviewed by people. The checker that reports them ships with a2c-framework as part of `aidlc-verify`, from the release that adds it. It reads Python only, looks only at functions and classes a branch changed, and reports nothing for a project without a convention file. It does not check Java. See [What the checker reports](#what-the-checker-reports).
+**What is checked by a tool today.** The naming, state and type rules below are reviewed by people. The checker that reports them ships with a2c-framework as part of `aidlc-verify`, from a2c-framework v1.24.0. It reads Python only, looks only at functions and classes a branch changed, and reports nothing for a project without a convention file. It does not check Java. See [What the checker reports](#what-the-checker-reports).
 
 ## The working order
 
