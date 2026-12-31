@@ -84,6 +84,7 @@ class AIDLCPipelineResult(TypedDict, total=False):
                                  # | SKIPPED_IN_PROGRESS | REJECTED_CONFLICT | REJECTED_INVALID
                                  # | REJECTED_OVERLOAD | RECOVERY_REQUIRED | FAILED_FINAL
     generator_result: dict      # GeneratorResult from Phase A (G2C)
+    coding_convention: dict     # v1.29.0: what the scaffolded project records; {'profile': 'none'} without one
     dev_request: dict           # DevRequest handed to A2C, if Phase B ran
     sdlc_result: dict           # updated DevRequest returned by Phase B
     pipeline_report: dict       # BasePipeline-shaped report from Phase C
@@ -366,6 +367,9 @@ class AIDLCPipelineOrchestrator:
                 result['retryable'] = not _FINAL_PHASE_A & set(statuses)
                 return result
             result['phase_reached'] = 'G2C_P0_DONE'
+            convention = _recorded_convention(generator_result.get('scaffold_result'))
+            if convention is not None:
+                result['coding_convention'] = convention
             self.__persist_state(result, 'G2C_P0_DONE', config)
 
             # Step 4 — Phase B: A2C (conditional). dev_request is
@@ -691,6 +695,19 @@ def _files_below(path: Path, skip=frozenset()) -> tuple:
 
 def _flat(*lists) -> List[str]:
     return list(dict.fromkeys(name for names in lists for name in names))
+
+
+def _recorded_convention(scaffold_result) -> Optional[Dict[str, Any]]:
+    """The coding convention P0 recorded in the project it scaffolded (a2c-framework v1.23.0). None when there
+    is no record to read; {'profile': 'none'} for a project without a convention."""
+    root = (scaffold_result or {}).get('project_root')
+    if not root:
+        return None
+    try:
+        record = json.loads((Path(root) / '.a2c' / 'scaffold.json').read_text(encoding='utf-8'))
+        return record.get('coding_convention') or {'profile': 'none'}
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _a2c_files(result) -> List[str]:

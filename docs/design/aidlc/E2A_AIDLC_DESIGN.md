@@ -295,6 +295,7 @@ The gate is the same for every author, so the profile's guarantees do not depend
 | `phase_reached` | See Table in Section 6.4. |
 | `tenant_id` | The build's tenant, or `-`. |
 | `generator_result` | G2C `GeneratorResult` (includes `abstract_class_path`, `abstract_class_generated_fresh`, `scaffold_result`). |
+| `coding_convention` | v1.29.0: what the scaffolded project records in `.a2c/scaffold.json` (A2C `v1.23.0`); `{'profile': 'none'}` for a project without a convention. Absent when there is no record. |
 | `dev_request`, `sdlc_result` | A2C input and returned `DevRequest` (with `critic_report`, `errors`). |
 | `pipeline_report` | `BasePipeline` report from Phase C. |
 | `message_log`, `failed_keys`, `errors` | Telemetry, failure keys, error messages. |

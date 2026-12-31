@@ -546,7 +546,7 @@ class BaseWorkflow(ABC, _PropagationMixin):
             failed_keys.append(run['ctx'].idempotency_key or correlation_id)
             self.__hook('_handle_error', 'handle_error', (e, state, config),
                         dict(legacy, failed_keys=failed_keys), error=e, state=state, ctx=run['ctx'],
-                        messages=messages, failed_keys=failed_keys)
+                        agent_log=messages, failed_keys=failed_keys)
         except BaseException:
             # v1.8.0: a BaseException (task cancellation, SystemExit, KeyboardInterrupt) means the
             # step did not finish and its effects are unknown. Settling here would complete the claim

@@ -470,7 +470,7 @@ A v1.2 hook declares only what it uses, from this set. The framework passes exac
 | `ctx` | `RequestContext` (frozen) | `tenant_id`, `correlation_id`, `idempotency_key`, `deadline`, `settings` (every registry key and application key, resolved once through `resolve_config`), `trace`; `ctx.setting(key)`, `ctx.child(...)`, `ctx.expired()`. Created once by `RequestContext.begin()` at the outermost entry point. |
 | `io_read` | `ReadAccess` | `call(tool, payload)` for replay-safe tools; `resource(name)` for named resources (retrievers, stores). Refuses a material tool. |
 | `io_modify` | `ModifyAccess` | `call(tool, payload, idempotency_key=None)` for material tools; always sends a key (derived from the request when none is given); sends nothing when the payload holds a value that the data-loss filter masked (`MASKED_PAYLOAD`, `NOT_COMMITTED`; v1.28.0); a transport failure is `UNKNOWN`. Refuses a replay-safe tool. |
-| `messages` | `MessageLog` | `info` / `warn` / `error(event, **fields)`. |
+| `agent_log` | `MessageLog` | The run's output log: `info` / `warn` / `error(event, **fields)`. Until v1.29.0 a hook named it `messages`, which works for one more release and warns. |
 | `failed_keys` | `FailedKeys` | `add(key)`. |
 | `outcomes` | `list` | The typed results `_act` returned, offered to `_confirm`. |
 
@@ -478,12 +478,12 @@ A v1.2 hook declares only what it uses, from this set. The framework passes exac
 
 | Hook | Offered |
 |---|---|
-| `_prepare` | `state`, `ctx`, `io_read`, `messages` |
-| `_build_messages` | `state`, `ctx`, `messages` (return `None` for no model step) |
-| `_evaluate_output`, `_fallback` | `response` (evaluate only), `state`, `ctx`, `messages` |
-| `_act` | `state`, `ctx`, `io_modify`, `messages`, `failed_keys` |
-| `_confirm` | `state`, `ctx`, `io_read`, `outcomes`, `messages` |
-| `_handle_error` | `error`, `state`, `ctx`, `messages`, `failed_keys` |
+| `_prepare` | `state`, `ctx`, `io_read`, `agent_log` |
+| `_build_messages` | `state`, `ctx` (return `None` for no model step) |
+| `_evaluate_output`, `_fallback` | `response` (evaluate only), `state`, `ctx`, `agent_log` |
+| `_act` | `state`, `ctx`, `io_modify`, `agent_log`, `failed_keys` |
+| `_confirm` | `state`, `ctx`, `io_read`, `outcomes`, `agent_log` |
+| `_handle_error` | `error`, `state`, `ctx`, `agent_log`, `failed_keys` |
 
 An agent's `allowed_tools`, and the governance class's `tool_policy` ({agent: [tools]}), limit both accessors. Since v1.22.0, where a `tool_policy` exists, an agent that it does not name gets no tool.
 
@@ -685,14 +685,14 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 
 | Hook | Kind | Declares (subset of) | Contract |
 |---|---|---|---|
-| `_prepare` | default | `state, ctx, io_read, messages` | Read facts or retrieve before the prompt; no side effects. Runs after the `screen` governance stages. |
+| `_prepare` | default | `state, ctx, io_read, agent_log` | Read facts or retrieve before the prompt; no side effects. Runs after the `screen` governance stages. |
 | `_apply_policy` | default | `state, ctx` | Agent-specific policy (no-op by default); runs after the `decide` stages. |
-| `_build_messages` | hook | `state, ctx, messages` | The prompt; `None` means no model step (a deterministic agent). |
-| `_evaluate_output` | hook (model step only) | `response, state, ctx, messages` | Confidence in [0, 1]; below `min_confidence` → `_fallback`; records `state['evaluation']`. |
-| `_fallback` | hook (model step only) | `state, ctx, messages` | Degraded response; nothing material follows. Without it or `_evaluate_output` the model is not called (v1.24.0). |
-| `_act` | default | `state, ctx, io_modify, messages, failed_keys` | Material effects; only after an accepted evaluation and never after the deadline; returns the typed results. |
-| `_confirm` | default | `state, ctx, io_read, outcomes, messages` | Sets `state['outcome']`: `UNKNOWN` › `NOT_COMMITTED` › `COMMITTED`; no outcomes, no verdict. |
-| `_handle_error` | default | `error, state, ctx, messages, failed_keys` | Records `state['errors']`; the run does not raise. |
+| `_build_messages` | hook | `state, ctx` | The prompt; `None` means no model step (a deterministic agent). |
+| `_evaluate_output` | hook (model step only) | `response, state, ctx, agent_log` | Confidence in [0, 1]; below `min_confidence` → `_fallback`; records `state['evaluation']`. |
+| `_fallback` | hook (model step only) | `state, ctx, agent_log` | Degraded response; nothing material follows. Without it or `_evaluate_output` the model is not called (v1.24.0). |
+| `_act` | default | `state, ctx, io_modify, agent_log, failed_keys` | Material effects; only after an accepted evaluation and never after the deadline; returns the typed results. |
+| `_confirm` | default | `state, ctx, io_read, outcomes, agent_log` | Sets `state['outcome']`: `UNKNOWN` › `NOT_COMMITTED` › `COMMITTED`; no outcomes, no verdict. |
+| `_handle_error` | default | `error, state, ctx, agent_log, failed_keys` | Records `state['errors']`; the run does not raise. |
 
 A refused run records `state['refusal']`; a deterministic agent's response is what its steps put in `state['response']`.
 

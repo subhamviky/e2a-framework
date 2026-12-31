@@ -21,14 +21,14 @@ abstract class BaseWorkflow <<Tier 2 · origin of propagation>> {
 }
 abstract class BaseAgent <<Tier 2 · agent>> {
   +run(state, config, correlation_id, io_config,\n  idempotency_key, tenant_id, message_log,\n  failed_keys, **kw) : dict
-  #{abstract} _build_messages(state, ctx, messages)
-  #_prepare(state, ctx, io_read, messages)
+  #{abstract} _build_messages(state, ctx)
+  #_prepare(state, ctx, io_read, agent_log)
   #_apply_policy(state, ctx)
-  #_evaluate_output(response, state, ctx, messages) : float
-  #_fallback(state, ctx, messages)
-  #_act(state, ctx, io_modify, messages, failed_keys)
-  #_confirm(state, ctx, io_read, outcomes, messages)
-  #_handle_error(error, state, ctx, messages, failed_keys)
+  #_evaluate_output(response, state, ctx, agent_log) : float
+  #_fallback(state, ctx, agent_log)
+  #_act(state, ctx, io_modify, agent_log, failed_keys)
+  #_confirm(state, ctx, io_read, outcomes, agent_log)
+  #_handle_error(error, state, ctx, agent_log, failed_keys)
 }
 abstract class LLMOnlyAgent <<Tier 2 · peer of BaseAgent>> {
   +run(state, config, ...propagation, **kw) : dict

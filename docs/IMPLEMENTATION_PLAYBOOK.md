@@ -888,7 +888,7 @@ e2a/                 (installed from the Git tag, Section 1; import e2a, or e2a_
 
 ### 2.20.2 Migrating an agent
 
-A hook declares only the parameters it uses (`state`, `ctx`, `io_read`, `io_modify`, `messages`, `failed_keys`, `outcomes`); no `config` or `**kwargs`. As soon as one hook declares `ctx`, the agent runs the v1.2 order: screening stages → `_prepare` → decision stages → `_apply_policy` → `_build_messages` (`None` = no model step) → model → `_evaluate_output` / `_fallback` → `_act` → `_confirm` → redaction.
+A hook declares only the parameters it uses (`state`, `ctx`, `io_read`, `io_modify`, `agent_log`, `failed_keys`, `outcomes`); no `config` or `**kwargs`. `agent_log` is the run's output log; until v1.29.0 it was `messages`, which works for one more release and warns. As soon as one hook declares `ctx`, the agent runs the v1.2 order: screening stages → `_prepare` → decision stages → `_apply_policy` → `_build_messages` (`None` = no model step) → model → `_evaluate_output` / `_fallback` → `_act` → `_confirm` → redaction.
 
 | v1.1 | v1.2 |
 |---|---|
@@ -897,7 +897,7 @@ A hook declares only the parameters it uses (`state`, `ctx`, `io_read`, `io_modi
 | Tool writes inside `_apply_policy`; `state['outcome']` set by hand | `_act(self, state, ctx, io_modify)` returns `[io_modify.call('submit_payment', {...})]`; `_confirm` derives `state['outcome']` |
 | `resolve_config('key', config, kwargs)` | `ctx.setting('key')` |
 | `kwargs['tenant_id']`, `kwargs['correlation_id']` | `ctx.tenant_id`, `ctx.correlation_id` |
-| `kwargs['message_log'].append({...})` | `messages.info('event', field=...)` |
+| `kwargs['message_log'].append({...})` | `agent_log.info('event', field=...)` |
 | `kwargs['failed_keys'].append(key)` | `failed_keys.add(key)` |
 | `_evaluate_output`, `_fallback`, `_apply_policy`, `_handle_error` always abstract | `_evaluate_output` / `_fallback` only with a model step, and then both: a missing one is refused before the model is called (v1.24.0); the others have defaults |
 | Tool class without a kind | `material = True` on a tool with an effect (reached only through `io_modify`). It is sent once; add `honours_idempotency_key = True` only when the receiving system recognises a repeated key, and it is retried (v1.23.0) |
