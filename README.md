@@ -123,7 +123,7 @@ They are kept apart from E2A because they change at the providers' pace, while E
 vendor-neutral (`tests/test_neutrality.py`).
 
 **Java (e2a-java, since v1.2.2):** the same contracts for Java 21 in [`java/`](java/README.md) —
-`e2a-core`, `e2a-cqrs`, `e2a-identity`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.29.0` is `1.28.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
+`e2a-core`, `e2a-cqrs`, `e2a-identity`, `e2a-spring-jpa`, `e2a-test`. Their version at `v1.29.0` is `1.29.0`; `1.11.0` lacks the fixes for repeated postings. There is no package
 registry: a service's CI builds it from the tag (`mvn -f java/pom.xml install -DskipTests`).
 
 ### A first agent in one call (v1.20.0, experimental)
@@ -185,7 +185,7 @@ E2A's settings and its profile format are described in one machine-readable docu
 
 | e2a-framework | a2c-framework | capability-oriented-dsa |
 |---|---|---|
-| `v1.29.0` (current; an agent hook's output log is `agent_log`; an AI-DLC build records its project's coding convention) | no release yet | No DSA change |
+| `v1.29.0` (current; an agent hook's output log is `agent_log`; an AI-DLC build records its project's coding convention) | `v1.24.0` pins it | No DSA change |
 | `v1.28.0` (the classifier and the Java firewall screen every text; parsed output is masked; the user's token for gateway tools; each model call is counted once) | `v1.21.0` pins it | No DSA change |
 | `v1.27.0` (a chat turn runs once and is stored whole; a history window; approvals that end) | `v1.20.1` pins it | No DSA change |
 | `v1.26.0` (an approval covers only what the approver saw; a tool call and its results stay together in the context budget) | Works with `v1.20.0`, which pins `v1.25.0` | No DSA change |
