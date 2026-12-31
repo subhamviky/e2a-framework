@@ -21,3 +21,4 @@ Template: [`0000-template.md`](0000-template.md).
 | [0013](0013-share-paged-index-and-profile-bootstrap-by-composition.md) | Share the paged index and profile bootstrap by composition; consumers stay on their copies | Accepted |
 | [0014](0014-reusability-no-change-decisions.md) | Reusability no-change decisions for context budget, RAG scoring, lifecycles, providers, orchestration, A2C, G2C, P0, and DSA | Accepted |
 | [0015](0015-a-chat-turn-is-reserved-and-stored-whole.md) | A chat turn is reserved before the model runs, and stored whole | Accepted |
+| [0016](0016-request-data-travels-as-state-with-one-naming.md) | Request data travels as state, with one naming convention a project can replace | Accepted |

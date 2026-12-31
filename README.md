@@ -32,6 +32,10 @@ For a read-only walkthrough of how applications consume E2A contracts, orchestra
 
 <!-- /design-docs-link -->
 
+## How code is written here
+
+Work starts from the requirement, request data is passed as state rather than kept on `self`, and names show the role of a value: the [coding standard](docs/coding-standard.md) has the rules, and [AGENTS.md](AGENTS.md) the short version with the verify commands.
+
 ## Challenges handled at a glance
 
 **E2A is a framework for building enterprise agentic AI services.** It handles the cross-cutting challenges, so a service's own code holds only its business logic:
