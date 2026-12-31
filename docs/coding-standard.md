@@ -56,7 +56,7 @@ Apply the standard to what you add or change. Do not rename other code on the wa
 Each project says which names it uses in `coding_convention.toml`, in the service folder. The format is the same for all projects.
 
 ```toml
-profile = "e2a-default"      # "e2a-default", "abap-style" or "custom"
+profile = "e2a-default"      # "e2a-default", "prefix-style" or "custom"
 max_parameters = 5
 enforcement = "warn"         # "warn" or "block"
 # block_from = 2027-02-01    # optional: warn before this date, block from it on
@@ -73,7 +73,7 @@ enforcement = "warn"         # "warn" or "block"
 
 The pattern roles are `keys`, `table`, `table_by_key`, `structure`, `changing`, `class_attribute` and `constant`. Placeholders are `{name}` and `{key}`, and `{NAME}` for the upper-case form.
 
-| Role | `e2a-default` | `abap-style` |
+| Role | `e2a-default` | `prefix-style` |
 |---|---|---|
 | `keys` | `{key}_keys` | `it_{key}_keys` |
 | `table` | `{name}_list` | `it_{name}` |
@@ -83,7 +83,7 @@ The pattern roles are `keys`, `table`, `table_by_key`, `structure`, `changing`, 
 | `class_attribute` | `_{name}` | `gv_{name}` |
 | `constant` | `{NAME}` | `GC_{NAME}` |
 
-`abap-style` uses the `it_`, `is_`, `ct_`, `cs_`, `et_`, `es_`, `lv_`, `lt_`, `ls_`, `gv_`, `gt_` and `gs_` prefixes by role. The extra roles `changing_table` (`ct_`), `output_table` (`et_`), `output_structure` (`es_`), `local` (`lv_`), `local_table` (`lt_`), `local_structure` (`ls_`), `class_table` (`gt_`) and `class_structure` (`gs_`) carry them. A `custom` profile starts from `e2a-default` and replaces the patterns it lists.
+`prefix-style` uses the `it_`, `is_`, `ct_`, `cs_`, `et_`, `es_`, `lv_`, `lt_`, `ls_`, `gv_`, `gt_` and `gs_` prefixes by role. The extra roles `changing_table` (`ct_`), `output_table` (`et_`), `output_structure` (`es_`), `local` (`lv_`), `local_table` (`lt_`), `local_structure` (`ls_`), `class_table` (`gt_`) and `class_structure` (`gs_`) carry them. A `custom` profile starts from `e2a-default` and replaces the patterns it lists.
 
 Your own names, for example:
 
@@ -120,7 +120,7 @@ Only in functions and classes the branch changed:
 - a function without complete types;
 - a parameter with a single letter or a generic name (`data`, `raw`, `value`, `item`, `items`, `row`, `rows`, `result`, `obj`, `tmp`), unless the method is exempt or is a helper with one or two parameters;
 - a parameter whose prefix or ending belongs to a different role in the project's convention, for example a list named `order_draft`;
-- in `abap-style` and `custom`, a parameter whose type clearly shows its role but whose name does not match the pattern.
+- in `prefix-style` and `custom`, a parameter whose type clearly shows its role but whose name does not match the pattern.
 
 A good plain name such as `policies` or `settlement` is not a finding. Function bodies are not checked for names.
 
