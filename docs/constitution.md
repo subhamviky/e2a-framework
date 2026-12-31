@@ -4,6 +4,8 @@ The principles every E2A-based application inherits. This page is an **index**: 
 
 An application references this page, pins the E2A version it was built on, and may add principles of its own for its domain (for example, a ledger's invariants in its design document). It must not weaken a principle here. Changing one is a decision for a person, recorded in a decision record.
 
+How code is written (state through parameters, types, names, spec first) is in the [coding standard](coding-standard.md). It is a standard, not a principle: no test in this repository enforces it, so it adds no row below.
+
 Links to code and tests use `path#symbol`. `tests/test_constitution.py` fails when a file or symbol named here no longer exists. That shows the link is alive, not that the test is sufficient; reviewers still judge that.
 
 | ID | Principle | Explained in | Enforced by | Exercised by |

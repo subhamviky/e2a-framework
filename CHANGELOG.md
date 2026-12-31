@@ -4,6 +4,7 @@ All notable changes to the E2A framework documents and reference code.
 
 ## Unreleased
 
+- **A written coding standard (31 December 2026).** [docs/coding-standard.md](docs/coding-standard.md) states how code is written in the family: spec first, request data through parameters, complete types, one naming convention, and the format of `coding_convention.toml`. It is linked from the constitution and recorded in [ADR 0016](docs/engineering/adr/0016-request-data-travels-as-state-with-one-naming.md). The repository has a root `AGENTS.md`. The code did not change.
 - **The neutrality tests know Grok.** Neither the core nor the adapters may import `xai_sdk`, and the core may not compare a value with `grok`, `xai` or `spacexsi`. The code of both packages did not change.
 
 ## v1.28.0 • Every text is screened, parsed output is masked, and a model call is counted once
