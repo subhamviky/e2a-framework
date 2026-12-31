@@ -128,7 +128,7 @@ def aidlc(monkeypatch):
 
 
 @pytest.mark.parametrize('record, expected', [
-    ({'coding_convention': {'profile': 'prefix-style'}}, {'profile': 'prefix-style'}),
+    ({'coding_convention': {'profile': 'custom'}}, {'profile': 'custom'}),
     ({'state': 'complete'}, {'profile': 'none'}),
 ])
 def test_the_result_records_the_projects_convention(aidlc, tmp_path, record, expected):
