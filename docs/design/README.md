@@ -28,7 +28,7 @@ The P0, G2C and A2C documents are in the `a2c-framework` repository under `docs/
 | financial-settlement-platform | [Settlement design](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/SETTLEMENT_PLATFORM_DESIGN.md) · [PDF](https://github.com/subhamviky/financial-settlement-platform/blob/main/docs/design/Settlement_Platform_Design_Document.pdf) | Double-entry ledger, outbox, saga compensation |
 | payment-reconciliation-engine | [Reconciliation design](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/RECONCILIATION_DESIGN.md) · [PDF](https://github.com/subhamviky/payment-reconciliation-engine/blob/main/docs/design/Reconciliation_Design_Document.pdf) | Deterministic matching and replay-safe resolution |
 
-The Markdown, the diagrams and the PDFs show v1.28.0.
+The Markdown, the diagrams and the PDFs show v1.29.0.
 
 All four were read against the code of v1.28.0. Their numbered sections keep the structure of v1.2.0, and a change stands where it applies, with its release; the core document's Section 15 summarises v1.2 and what came after. The PlantUML diagrams share `common/style.puml`; the Graphviz diagrams carry their style inline.
 

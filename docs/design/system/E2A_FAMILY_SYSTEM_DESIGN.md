@@ -426,18 +426,18 @@ Fixed: the missing `a2c_concurrency` module; `DeveloperPlatformWorkflow` constru
 
 Table 10 is the state at v1.2.
 
-**Table 11 — The releases that belong together (29 December 2026)**
+**Table 11 — The releases that belong together (31 December 2026)**
 
 | Package | Version | Pins |
 |---|---|---|
-| E2A core, with the CQRS and AI-DLC profiles | `v1.28.0` | — |
-| Adapters | `1.17.0`, in the core tag `v1.28.0` | — |
-| e2a-java | `1.28.0`, in the core tag `v1.28.0` | — |
+| E2A core, with the CQRS and AI-DLC profiles | `v1.29.0` | — |
+| Adapters | `1.17.0`, in the core tag `v1.29.0` | — |
+| e2a-java | `1.29.0`, in the core tag `v1.29.0` | — |
 | Orchestration (optional) | `v0.6.1` | core `v1.28.0` |
 | Managed providers (optional) | `v0.8.0` | core `v1.28.0`, adapters `1.17.0` |
 | A2C, with P0 and G2C | `v1.21.0` | core `v1.28.0` |
 
-The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier combinations.
+Orchestration, managed providers and A2C still pin `v1.28.0`: a project that installs one of them stays there until its next release. The [compatibility guide](../../adaptive-compatibility.md) keeps the earlier combinations.
 
 **Contracts between the frameworks that are new since v1.26.0:**
 

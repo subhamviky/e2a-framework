@@ -2,8 +2,12 @@
 
 All notable changes to the E2A framework documents and reference code.
 
-## Unreleased
+## v1.29.0 • The hooks' output log is `agent_log`, and a build records its coding convention
 
+`e2a-framework` 1.29.0 and e2a-java 1.29.0 (its code did not change). `e2a-adapters` stays at 1.17.0.
+
+- **Agent hooks name the output log `agent_log` (31 December 2026).** `messages` also means the prompt sent to a model. `_prepare`, `_apply_policy`, `_evaluate_output`, `_fallback`, `_act`, `_confirm` and `_handle_error` of an agent, and `_handle_error` of a workflow, are offered `agent_log`. **To upgrade:** rename the parameter. A hook that still says `messages` receives the log and raises a `DeprecationWarning` until the next minor release, which removes the old name. The prompt that `_build_messages` returns and `_dispatch_upstream_call(messages, …)` receives keeps its name, and so do governance stages ([ADR 0017](docs/engineering/adr/0017-the-hooks-output-log-is-agent-log.md)).
+- **An AI-DLC result says which coding convention applied.** `AIDLCPipelineResult.coding_convention` is read from the scaffolded project's record (`.a2c/scaffold.json`, A2C `v1.23.0`), or `{'profile': 'none'}`.
 - **A written coding standard (31 December 2026).** [docs/coding-standard.md](docs/coding-standard.md) states how code is written in the family: spec first, request data through parameters, complete types, one naming convention, and the format of `coding_convention.toml`. It is linked from the constitution and recorded in [ADR 0016](docs/engineering/adr/0016-request-data-travels-as-state-with-one-naming.md). The repository has a root `AGENTS.md`. The code did not change.
 - **The neutrality tests know Grok.** Neither the core nor the adapters may import `xai_sdk`, and the core may not compare a value with `grok`, `xai` or `spacexsi`. The code of both packages did not change.
 

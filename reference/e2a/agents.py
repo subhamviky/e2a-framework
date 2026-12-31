@@ -22,7 +22,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 from .core import DehydrationInterrupt, PhysicalOutcome, is_retryable
 from .evals import as_outcome
 from .context import FailedKeys, MessageLog, ModifyAccess, ReadAccess, RequestContext
-from ._contract import call_hook, declares_ctx, refuse_v11_hooks
+from ._contract import accepts_old_names, call_hook, declares_ctx, refuse_v11_hooks
 from .stages import GovernanceRefusal
 from .config import resolve_config, scoped_config
 from ._propagation import _PropagationMixin
@@ -74,14 +74,15 @@ class BaseAgent(ABC, _PropagationMixin):
 
         v1.2 (declared-parameter contract): a hook that declares `ctx` receives exactly the
         parameters it declares, from those its step offers:
-          _prepare(state, ctx, io_read, messages)                  read facts; no side effects
-          _apply_policy(state, ctx, io_read, messages, failed_keys) the agent's own authorization
+          _prepare(state, ctx, io_read, agent_log)                  read facts; no side effects
+          _apply_policy(state, ctx, io_read, agent_log, failed_keys) the agent's own authorization
           _build_messages(state, ctx)          None, model messages or PreparedResponse
-          _evaluate_output(response, state, ctx, messages)          confidence
-          _fallback(state, ctx, messages)                           response below min_confidence
-          _act(state, ctx, io_modify, messages, failed_keys)        material effects -> outcomes
-          _confirm(state, ctx, io_read, outcomes, messages)         physical truth -> outcome
-          _handle_error(error, state, ctx, messages, failed_keys)
+          _evaluate_output(response, state, ctx, agent_log)          confidence
+          _fallback(state, ctx, agent_log)                           response below min_confidence
+          _act(state, ctx, io_modify, agent_log, failed_keys)        material effects -> outcomes
+          _confirm(state, ctx, io_read, outcomes, agent_log)         physical truth -> outcome
+          _handle_error(error, state, ctx, agent_log, failed_keys)
+        agent_log is the run's output log. Until v1.29.0 it was `messages`, which still works for one release.
         Order for a v1.2 agent: screening stages (capacity, budget, sandbox, firewall) ->
         prepare -> deciding stages (approval) -> _apply_policy (all of them, never either/or)
         -> build -> infer -> evaluate/fallback -> act (only after an accepted evaluation,
@@ -146,12 +147,12 @@ class BaseAgent(ABC, _PropagationMixin):
             if gov_engine:
                 state = gov_engine.enforce_governance_gate(state, io_config, config, ctx=ctx, messages=messages,
                                                            phase='screen', **gate_kw, **kwargs)
-            call_hook(self._prepare, 'prepare', dict(state=state, ctx=ctx, io_read=io_read, messages=messages))
+            call_hook(self._prepare, 'prepare', dict(state=state, ctx=ctx, io_read=io_read, agent_log=messages))
             if gov_engine:
                 state = gov_engine.enforce_governance_gate(state, io_config, config, ctx=ctx, messages=messages,
                                                            phase='decide', **gate_kw, **kwargs)
             hook('_apply_policy', 'apply_policy', (state, config), dict(common, **kwargs),
-                 state=state, ctx=ctx, io_read=io_read, messages=messages, failed_keys=failed)
+                 state=state, ctx=ctx, io_read=io_read, agent_log=messages, failed_keys=failed)
             prompt = hook('_build_messages', 'build_messages', (state, config), dict(common, **kwargs),
                           state=state, ctx=ctx)
             accepted, response = True, None
@@ -178,7 +179,7 @@ class BaseAgent(ABC, _PropagationMixin):
                 threshold = float(resolve_config('min_confidence', config, kwargs))
                 evaluated = as_outcome(0.0 if refused else hook(
                     '_evaluate_output', 'evaluate_output', (response, state, config),
-                    dict(common, **kwargs), response=response, state=state, ctx=ctx, messages=messages),
+                    dict(common, **kwargs), response=response, state=state, ctx=ctx, agent_log=messages),
                     threshold, name)
                 if isinstance(prompt, PreparedResponse) and not refused and ctx.expired():
                     refused = True
@@ -196,7 +197,7 @@ class BaseAgent(ABC, _PropagationMixin):
                 if refused or confidence < threshold:
                     accepted = False
                     response = hook('_fallback', 'fallback', (state, config), dict(common, **kwargs),
-                                    state=state, ctx=ctx, messages=messages)
+                                    state=state, ctx=ctx, agent_log=messages)
                 state['evaluation'] = 'ACCEPTED' if accepted else 'FALLBACK'   # a fallback ends a workflow (note 05)
                 span.set_attributes({'e2a.evaluation': state['evaluation'], 'e2a.eval.score': evaluated.score})
             if accepted:
@@ -208,7 +209,7 @@ class BaseAgent(ABC, _PropagationMixin):
                 else:
                     try:
                         outcomes = call_hook(self._act, 'act', dict(state=state, ctx=ctx, io_modify=io_modify,
-                                                                    messages=messages, failed_keys=failed)) or []
+                                                                    agent_log=messages, failed_keys=failed)) or []
                     except DehydrationInterrupt as pause:
                         # v1.20.1 (E2A-026): resume() runs a paused step again from its start, so a pause
                         # after an effect would repeat it. The approval belongs before the call or in a later step
@@ -217,7 +218,7 @@ class BaseAgent(ABC, _PropagationMixin):
                         raise RuntimeError(f'{name} paused after a material call; ask for the approval before the '
                                            f'call, or in a later step') from pause
                 outcome = call_hook(self._confirm, 'confirm', dict(state=state, ctx=ctx, io_read=io_read,
-                                                                   outcomes=list(outcomes), messages=messages))
+                                                                   outcomes=list(outcomes), agent_log=messages))
                 if outcome is not None:
                     state['outcome'] = PhysicalOutcome(outcome).value
                     span.set_attributes({'e2a.outcome': state['outcome']})
@@ -249,7 +250,7 @@ class BaseAgent(ABC, _PropagationMixin):
             hook('_handle_error', 'handle_error', (e, state, config),
                  dict(correlation_id=ctx.correlation_id, message_log=messages.entries,
                       failed_keys=failed.keys, **kwargs),
-                 error=e, state=state, ctx=ctx, messages=messages, failed_keys=failed)
+                 error=e, state=state, ctx=ctx, agent_log=messages, failed_keys=failed)
         latency = time.time() - start
         trajectory.append({'kind': 'agent', 'agent': name, 'evaluation': state.get('evaluation'),
                            'score': (state.get('eval_outcome') or {}).get('score'),
@@ -270,15 +271,18 @@ class BaseAgent(ABC, _PropagationMixin):
         return state
 
     # ---- v1.2 steps with defaults (a v1.1 agent never notices them)
-    def _prepare(self, state, ctx, io_read, messages):
+    @accepts_old_names
+    def _prepare(self, state, ctx, io_read, agent_log):
         """Read facts or retrieve before the prompt is built. No side effects."""
         return None
 
-    def _act(self, state, ctx, io_modify, messages, failed_keys):
+    @accepts_old_names
+    def _act(self, state, ctx, io_modify, agent_log, failed_keys):
         """Execute material effects through io_modify; return the tools' typed results."""
         return []
 
-    def _confirm(self, state, ctx, io_read, outcomes, messages):
+    @accepts_old_names
+    def _confirm(self, state, ctx, io_read, outcomes, agent_log):
         """Confirm physical truth. Default: the tools' typed outcomes decide; UNKNOWN wins
         over NOT_COMMITTED, which wins over COMMITTED; no outcomes, no verdict."""
         if not outcomes:
@@ -349,13 +353,14 @@ class BaseAgent(ABC, _PropagationMixin):
         """kwargs: fallback_model, cache_key. Required only for an agent with a model step."""
         raise NotImplementedError(f'{type(self).__name__} has a model step: implement _fallback')
 
-    def _handle_error(self, error=None, state=None, ctx=None, messages=None, failed_keys=None, **kwargs):
-        """Default (v1.2): record the error in state['errors'] and in messages; the run
+    @accepts_old_names
+    def _handle_error(self, error=None, state=None, ctx=None, agent_log=None, failed_keys=None, **kwargs):
+        """Default (v1.2): record the error in state['errors'] and in the agent log; the run
         does not raise. v1.1: appends to failed_keys via kwargs['failed_keys']."""
         if state is not None:
             state.setdefault('errors', []).append(str(error))
-        if isinstance(messages, MessageLog):
-            messages.error('agent_error', error=str(error), error_type=type(error).__name__)
+        if isinstance(agent_log, MessageLog):
+            agent_log.error('agent_error', error=str(error), error_type=type(error).__name__)
  
 # ======================================================================
 # LLMOnlyAgent — abstract peer to BaseAgent, BaseRAGPipeline, and

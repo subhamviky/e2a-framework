@@ -1,6 +1,6 @@
 # e2a-java — the E2A runtime for Java
 
-Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.28.0`; some tags in between kept an older number, see [ADR 0011](../docs/engineering/adr/0011-e2a-java-is-versioned-equal-e2a-tag.md)).
+Design: design note D-01 (o2c-platform-hub, `roadmap/design/`). Released with E2A's tag, at E2A's version (`1.2.2` first; the current one is `1.29.0`; some tags in between kept an older number, see [ADR 0011](../docs/engineering/adr/0011-e2a-java-is-versioned-equal-e2a-tag.md)).
 
 | Module | What it gives you |
 |---|---|
@@ -75,7 +75,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 - uses: actions/checkout@v6
   with:
     repository: subhamviky/e2a-framework
-    ref: v1.28.0
+    ref: v1.29.0
     path: .e2a
 - run: mvn -B -q -f .e2a/java/pom.xml install -DskipTests
 ```
@@ -84,7 +84,7 @@ There is no package registry: build it from E2A's tag in your CI, before your ow
 <dependency>
     <groupId>com.subhamviky.e2a</groupId>
     <artifactId>e2a-core</artifactId>   <!-- or e2a-cqrs, e2a-identity, e2a-spring-jpa; e2a-test with <scope>test</scope> -->
-    <version>1.28.0</version>
+    <version>1.29.0</version>
 </dependency>
 ```
 

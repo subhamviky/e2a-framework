@@ -47,6 +47,8 @@
         "docs/engineering/adr/0013-share-paged-index-and-profile-bootstrap-by-composition.md",
         "docs/engineering/adr/0014-reusability-no-change-decisions.md",
         "docs/engineering/adr/0015-a-chat-turn-is-reserved-and-stored-whole.md",
+        "docs/engineering/adr/0016-request-data-travels-as-state-with-one-naming.md",
+        "docs/engineering/adr/0017-the-hooks-output-log-is-agent-log.md",
         "docs/engineering/security/data-handling.md",
         "docs/engineering/security/threat-model.md",
         "docs/engineering/operations/release-process.md",

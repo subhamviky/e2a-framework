@@ -40,7 +40,7 @@ class _GovernedAgent(BaseAgent):
         self.allowed_tools = reads
         self._instructions, self._check, self._read_facts, self._fallback_text = instructions, evaluate, prepare, fallback
 
-    def _prepare(self, state, ctx, io_read, messages):
+    def _prepare(self, state, ctx, io_read, agent_log):
         if not isinstance(state.get('query'), str) or not state['query'].strip():
             raise ValueError("state['query'] must be a non-empty string")
         state['facts'] = self._read_facts(state, io_read) if self._read_facts else None
@@ -52,13 +52,13 @@ class _GovernedAgent(BaseAgent):
                         + json.dumps(state['facts'], ensure_ascii=False, sort_keys=True, default=str))
         return [{'role': 'system', 'content': self._instructions}, {'role': 'user', 'content': content}]
 
-    def _evaluate_output(self, response, state, ctx, messages):
+    def _evaluate_output(self, response, state, ctx, agent_log):
         verdict = self._check((response or {}).get('text') or '', state['facts'])
         if isinstance(verdict, (bool, int, float, EvalOutcome)):
             return verdict
         raise TypeError(f'evaluate must return a bool, a score from 0 to 1 or an EvalOutcome, not {type(verdict).__name__}')
 
-    def _fallback(self, state, ctx, messages):
+    def _fallback(self, state, ctx, agent_log):
         return {'text': self._fallback_text, 'status': 'FALLBACK', 'degraded': True}
 
 
