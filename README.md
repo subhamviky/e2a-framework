@@ -298,7 +298,7 @@ This repository uses careful evidence language throughout. Architectural feasibi
 
 ### Concurrency evolution
 
-E2A owns concurrency by invariant rather than through a global manager: atomic idempotency claims for duplicates, conditional commits for competing writers, leases with fencing for scheduled repair, bounded admission and quota for capacity, and deadlines for cancellation. The guarantee is effectively-once material effects under at-least-once delivery, not exactly-once. These mechanisms are implemented in the reference scaffold (`reference/`) and covered by smoke tests against in-memory test doubles; the cloud adapters pass the same port contract on emulators in CI. They have not been validated under production load. See [`docs/IMPLEMENTATION_PLAYBOOK.md`](docs/IMPLEMENTATION_PLAYBOOK.md) §2.19 and the reference tests for detail.
+E2A owns concurrency by invariant rather than through a global manager: atomic idempotency claims for duplicates, conditional commits for competing writers, leases with fencing for scheduled repair, bounded admission and quota for capacity, and deadlines for cancellation. The guarantee is effectively-once material effects under at-least-once delivery, not exactly-once. These mechanisms are implemented in the reference scaffold (`reference/`) and covered by smoke tests against in-memory test doubles; the cloud adapters pass the same port contract on emulators in CI. They have not been validated under production load. See [`docs/IMPLEMENTATION_PLAYBOOK.md`](docs/IMPLEMENTATION_PLAYBOOK.md) Section 2.19 and the reference tests for detail.
 
 ---
 
@@ -762,7 +762,7 @@ E2A separates stable architecture contracts from provider-specific realizations.
 
 These are **reference mappings**, not claims of semantic equivalence between provider services.
 
-Which model family runs on which cloud, through which hosting pattern, and what each cloud adds around the model (guardrails, retrieval, runtimes, gateways) is mapped in the [models × clouds matrix](https://github.com/subhamviky/e2a-managed-providers/blob/main/docs/design/matrix/MODEL_CLOUD_MATRIX.md) of e2a-managed-providers. The concurrency primitives per cloud are in [Cloud Landing Zone §8.1.6](docs/CLOUD_LANDING_ZONE.md).
+Which model family runs on which cloud, through which hosting pattern, and what each cloud adds around the model (guardrails, retrieval, runtimes, gateways) is mapped in the [models × clouds matrix](https://github.com/subhamviky/e2a-managed-providers/blob/main/docs/design/matrix/MODEL_CLOUD_MATRIX.md) of e2a-managed-providers. The concurrency primitives per cloud are in [Cloud Landing Zone Section 8.1.6](docs/CLOUD_LANDING_ZONE.md).
 
 ### Portability claim
 
