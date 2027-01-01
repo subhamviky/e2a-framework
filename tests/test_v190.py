@@ -81,7 +81,7 @@ class Flow(BaseWorkflow):
     def _generate_idempotency_key(self, state, ctx):
         return f"refund-{state['order_id']}"
 
-    def _handle_error(self, error, state, ctx, messages):
+    def _handle_error(self, error, state, ctx, agent_log):
         state.setdefault("errors", []).append(str(error))
 
 

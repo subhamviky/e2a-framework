@@ -48,27 +48,27 @@ class Recorder(BaseAgent):
     def __init__(self, confidence=1.0, deterministic=False):
         self.confidence, self.deterministic, self.seen = confidence, deterministic, {}
 
-    def _prepare(self, state, ctx, io_read, messages):
+    def _prepare(self, state, ctx, io_read, agent_log):
         self.seen["prepare"] = (ctx, io_read)
         state["fact"] = io_read.call("lookup", {"q": 1})["outcome"].value
 
-    def _apply_policy(self, state, ctx, messages, failed_keys):
+    def _apply_policy(self, state, ctx, agent_log, failed_keys):
         self.seen["policy"] = ctx
 
     def _build_messages(self, state, ctx):
         return None if self.deterministic else [{"role": "user", "content": "hi"}]
 
-    def _evaluate_output(self, response, state, ctx, messages):
+    def _evaluate_output(self, response, state, ctx, agent_log):
         return self.confidence
 
-    def _fallback(self, state, ctx, messages):
+    def _fallback(self, state, ctx, agent_log):
         return {"text": "fallback", "degraded": True}
 
-    def _act(self, state, ctx, io_modify, messages, failed_keys):
+    def _act(self, state, ctx, io_modify, agent_log, failed_keys):
         self.seen["act"] = True
         return [io_modify.call("pay", {"amount": "10.00"})]
 
-    def _handle_error(self, error, state, ctx, messages, failed_keys):
+    def _handle_error(self, error, state, ctx, agent_log, failed_keys):
         state.setdefault("errors", []).append(str(error))
 
 
@@ -139,7 +139,7 @@ def test_a_deterministic_agent_skips_the_model_and_still_acts():
 
 def test_no_material_effect_after_the_deadline():
     class Slow(Recorder):
-        def _apply_policy(self, state, ctx, messages):
+        def _apply_policy(self, state, ctx, agent_log):
             time.sleep(0.05)
 
     cfg = config()

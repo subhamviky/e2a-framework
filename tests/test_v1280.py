@@ -238,7 +238,7 @@ def test_e2a_091_a_masked_value_reaches_no_material_tool(payload):
     config, look, post, engine = flow()
 
     class Pay(Post):
-        def _prepare(self, state, ctx, io_read, messages): pass
+        def _prepare(self, state, ctx, io_read, agent_log): pass
         def _act(self, state, ctx, io_modify): return [io_modify.call('post', payload)]
 
     class Paying(Posting):
@@ -410,7 +410,7 @@ class Plain(Gateway):
 
 class Post(BaseAgent):
     def _build_messages(self, state, ctx): return None
-    def _prepare(self, state, ctx, io_read, messages): state['seen'] = io_read.call('look', {'id': 1})
+    def _prepare(self, state, ctx, io_read, agent_log): state['seen'] = io_read.call('look', {'id': 1})
     def _act(self, state, ctx, io_modify): return [io_modify.call('post', {'amount': 5})]
 
 

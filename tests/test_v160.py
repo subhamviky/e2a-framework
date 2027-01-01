@@ -110,10 +110,10 @@ def test_the_agent_routes_a_refusal_to_its_fallback():
         def _build_messages(self, state, ctx):
             return [SYSTEM, USER]
 
-        def _evaluate_output(self, response, state, ctx, messages):
+        def _evaluate_output(self, response, state, ctx, agent_log):
             raise AssertionError('a refusal is never evaluated as an answer')
 
-        def _fallback(self, state, ctx, messages):
+        def _fallback(self, state, ctx, agent_log):
             return {'text': 'Please contact support.'}
 
         def _handle_error(self, error, state, ctx):

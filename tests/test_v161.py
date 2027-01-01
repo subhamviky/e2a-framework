@@ -191,10 +191,10 @@ def test_an_agent_names_itself_to_the_service():
         def _build_messages(self, state, ctx):
             return [SYSTEM, USER]
 
-        def _evaluate_output(self, response, state, ctx, messages):
+        def _evaluate_output(self, response, state, ctx, agent_log):
             return 1.0
 
-        def _fallback(self, state, ctx, messages):
+        def _fallback(self, state, ctx, agent_log):
             return {}
 
     Triage().run({'tenant_id': 't1'}, {**NO_RETRY, 'llm_service': Svc(lambda m: 'ok')}, tenant_id='t1')
@@ -250,11 +250,11 @@ def test_an_agent_scope_binds_its_own_llm_service():
         def _build_messages(self, state, ctx):
             return [SYSTEM, USER]
 
-        def _evaluate_output(self, response, state, ctx, messages):
+        def _evaluate_output(self, response, state, ctx, agent_log):
             state['answer'] = response['text']
             return 1.0
 
-        def _fallback(self, state, ctx, messages):
+        def _fallback(self, state, ctx, agent_log):
             return {}
 
     cfg = {**NO_RETRY, 'llm_service': default, 'scopes': {'agent:research': {'llm_service': research}}}

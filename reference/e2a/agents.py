@@ -82,7 +82,7 @@ class BaseAgent(ABC, _PropagationMixin):
           _act(state, ctx, io_modify, agent_log, failed_keys)        material effects -> outcomes
           _confirm(state, ctx, io_read, outcomes, agent_log)         physical truth -> outcome
           _handle_error(error, state, ctx, agent_log, failed_keys)
-        agent_log is the run's output log. Until v1.29.0 it was `messages`, which still works for one release.
+        agent_log is the run's output log. Until v1.29.0 it was `messages`, which was removed in v1.30.0.
         Order for a v1.2 agent: screening stages (capacity, budget, sandbox, firewall) ->
         prepare -> deciding stages (approval) -> _apply_policy (all of them, never either/or)
         -> build -> infer -> evaluate/fallback -> act (only after an accepted evaluation,

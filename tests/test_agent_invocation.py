@@ -60,7 +60,7 @@ class CallsChild(BaseAgent):
     def _build_messages(self, state, ctx):
         return None
 
-    def _prepare(self, state, ctx, io_read, messages):
+    def _prepare(self, state, ctx, io_read, agent_log):
         result = io_read.call("nested", state["arguments"])
         if result["status"] == "DENIED":
             raise ToolDenied("nested read denied")
@@ -287,7 +287,7 @@ def test_delegation_exclusions_are_auditable(pool, caplog, kind, local_alternati
     nested = CapabilityReadTool(CapabilityRegistry([spec]), spec.capability_id, 1, identity=IDENTITY,
                                 granted_implementations={binding.implementation_id for binding in bindings})
     class ChecksScopeReason(CallsChild):
-        def _prepare(self, state, ctx, io_read, messages):
+        def _prepare(self, state, ctx, io_read, agent_log):
             result = io_read.call("nested", state["arguments"])
             if local_alternative:
                 assert "reason" not in result
