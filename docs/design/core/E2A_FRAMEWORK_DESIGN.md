@@ -655,7 +655,7 @@ The value types (`Deadline`, `ClaimStatus`, `ClaimResult`, `CommitResult`, `Phys
 | `execute` | entry | `(state, config=None, ctx=None, **kw) → dict` | With `Steps`: one context, one deadline, one log; the claim is taken before step `claim_at`, so a read-only request takes none and a repeat of a material one is `REPLAYED` as a whole; a fallback or refusal ends the workflow; `state['steps']` records each step. |
 | `resume` | entry | `(checkpoint_id, decision, config=None, tenant_id=None, **kw) → dict` | Needs `config['checkpoint_store']`. Refuses an unknown checkpoint or another tenant's (`UNKNOWN_CHECKPOINT`), a second or concurrent decision (`ALREADY_DECIDED`), a decider `_authorize_decision` rejects (`DECIDER_REFUSED`), each as `ResumeRefused`. Approved → continues at the paused step under the original key; rejected → `status REJECTED`, nothing executed. Since v1.22.0 the default four-eyes check refuses a decision when the request named no requester. Since v1.23.0 a request that is sent again while it waits gets the same checkpoint (same tenant, key, step, content and requester), if the store declares `save_if_absent`. Since v1.27.0 `approval_ttl_seconds` ends a wait (`APPROVAL_EXPIRED`), and `decision["reason"]` is stored with the decision. |
 | `_authorize_decision` | default | `(checkpoint, decision, ctx) → bool` | Four eyes: a named decider who is not the requester. |
-| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. Since v1.26.0 an approved agent that calls a model and has `_act` is refused (`MODEL_AFTER_APPROVAL`), see §9.3. |
+| `_rehydrate_state` | default | `(checkpoint, decision, ctx) → dict` | The stored state plus `approval_granted`, `approved_by`. Since v1.22.0 the approval covers one material step: a later material step that needs an approval pauses again. Since v1.26.0 an approved agent that calls a model and has `_act` is refused (`MODEL_AFTER_APPROVAL`), see Section 9.3. |
 | `__execute_steps` | template | `(state, config, kwargs, ctx, start_at, fingerprint)` | Runs the steps; on `ApprovalRequired` stores the checkpoint (the state at the pause, after the step's `_prepare`). |
 
 ### 8.2 BaseAgent
@@ -1881,48 +1881,48 @@ This appendix lists the cross-cutting challenges E2A handles, so that a service'
 
 | # | Challenge | Mechanism | Specified in | Proof |
 |---|---|---|---|---|
-| A1 | A retried or duplicated request acts twice | `BaseIdempotencyStore.claim / complete / fail`; `BaseWorkflow._generate_idempotency_key` | §8.11, §10.1 | `check_idempotency_store` (every adapter) |
-| A2 | Retry storms, blind retries | `is_retryable`, `classify_error`; model retries honour `Retry-After` within the `Deadline` | §8.12, §10.2 | `test_v151`, `test_v190` |
-| A3 | A failing dependency takes the service down | `CircuitBreaker`, `Bulkhead`, `ResiliencePolicy.call` | §8.12, §9.5 | `test_v151`, `smoke_test_concurrency` |
-| A4 | Lost updates | `BaseTransactionalStore.get_versioned / put_if_version`; `ConcurrencyConflict` | §8.11, §10.3 | `check_transactional_store`, `smoke_test_cqrs_concurrency` |
-| A5 | A state change and its event diverge | `put_if_version(..., outbox=[…])`; `BaseOutboxStore`; `BrokerOutboxSweeper` | §10.3; `e2a/messaging.py` (v1.7.1, v1.7.3) | `check_transactional_outbox`, `test_v173` |
+| A1 | A retried or duplicated request acts twice | `BaseIdempotencyStore.claim / complete / fail`; `BaseWorkflow._generate_idempotency_key` | Section 8.11, Section 10.1 | `check_idempotency_store` (every adapter) |
+| A2 | Retry storms, blind retries | `is_retryable`, `classify_error`; model retries honour `Retry-After` within the `Deadline` | Section 8.12, Section 10.2 | `test_v151`, `test_v190` |
+| A3 | A failing dependency takes the service down | `CircuitBreaker`, `Bulkhead`, `ResiliencePolicy.call` | Section 8.12, Section 9.5 | `test_v151`, `smoke_test_concurrency` |
+| A4 | Lost updates | `BaseTransactionalStore.get_versioned / put_if_version`; `ConcurrencyConflict` | Section 8.11, Section 10.3 | `check_transactional_store`, `smoke_test_cqrs_concurrency` |
+| A5 | A state change and its event diverge | `put_if_version(..., outbox=[…])`; `BaseOutboxStore`; `BrokerOutboxSweeper` | Section 10.3; `e2a/messaging.py` (v1.7.1, v1.7.3) | `check_transactional_outbox`, `test_v173` |
 | A6 | At-least-once delivery | `IdempotentConsumer.consume / settle`; dead letter after too many deliveries | `e2a/messaging.py` (v1.7.0, v1.7.2) | `check_message_broker`, `test_v170` |
-| A7 | Two workers on one job | `BaseDistributedLock.acquire / renew / release` with fencing tokens; `LeaseHandle` | §8.11, §10.1 | `check_lease`, `test_v170` |
-| A8 | Overload, one tenant starving the others | `InflightLimiter`, `CapacityStage`, per-tenant permits, `validate_capacity`; `AdmissionTimeout`, `BulkheadFullError` | §8.7, §11.1 | `test_governance_stages`, `smoke_test_concurrency` |
-| A9 | Cache stampede | `BaseCacheStore.get_or_load` (single flight) | §8.11, §10.1 | `smoke_test_concurrency` |
-| A10 | Slow paths | `Deadline` → `DeadlineExceeded`; `max_latency` records a slow run | §11.2 | `test_governance_stages` |
-| A11 | A crash in the middle of a workflow | `BaseCheckpointStore.save / load`; `BaseWorkflow.resume`, `ResumeRefused` | §8.1, §9.3 | `check_checkpoint_store`, `test_workflow_steps` |
-| A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN`; `BaseReconciliationService.reconcile` | §9.9, §10.2 | `smoke_test_concurrency` |
+| A7 | Two workers on one job | `BaseDistributedLock.acquire / renew / release` with fencing tokens; `LeaseHandle` | Section 8.11, Section 10.1 | `check_lease`, `test_v170` |
+| A8 | Overload, one tenant starving the others | `InflightLimiter`, `CapacityStage`, per-tenant permits, `validate_capacity`; `AdmissionTimeout`, `BulkheadFullError` | Section 8.7, Section 11.1 | `test_governance_stages`, `smoke_test_concurrency` |
+| A9 | Cache stampede | `BaseCacheStore.get_or_load` (single flight) | Section 8.11, Section 10.1 | `smoke_test_concurrency` |
+| A10 | Slow paths | `Deadline` → `DeadlineExceeded`; `max_latency` records a slow run | Section 11.2 | `test_governance_stages` |
+| A11 | A crash in the middle of a workflow | `BaseCheckpointStore.save / load`; `BaseWorkflow.resume`, `ResumeRefused` | Section 8.1, Section 9.3 | `check_checkpoint_store`, `test_workflow_steps` |
+| A12 | A timeout after a possible commit | `PhysicalOutcome.UNKNOWN`; `BaseReconciliationService.reconcile` | Section 9.9, Section 10.2 | `smoke_test_concurrency` |
 | A13 | A spoofed tenant or caller | `ClaimMapIdentityResolver`, `require_roles`, `IdentityRefused` | `e2a/identity.py` (v1.7.0, v1.8.0) | `test_v170`, `test_v180` |
-| A14 | Secrets in code or configuration | The literal-secret rule; `BaseCredentialProvider`; `scan_secrets` | §11.3; `e2a/release.py` | `test_v170`, `test_release_gate` |
-| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference / span`; cost on every `ModelResult` | §8.8, §11.4, Appendix B | `test_v161`, `test_v1250` |
-| A16 | Code that bypasses the governed path | Public entry points only (`run`, `execute`); `e2a.conformance.check_paths` | §4, §8.18 | `test_conformance` |
-| A17 | Vendor lock-in | Ports; profiles and bindings (`e2a.bindings`); one contract per port | §5; `e2a/bindings.py` (v1.6.0) | `test_neutrality`, `test_port_contract` |
+| A14 | Secrets in code or configuration | The literal-secret rule; `BaseCredentialProvider`; `scan_secrets` | Section 11.3; `e2a/release.py` | `test_v170`, `test_release_gate` |
+| A15 | Not knowing what happened, or what it cost | `BaseObservability.record_telemetry / record_inference / span`; cost on every `ModelResult` | Section 8.8, Section 11.4, Appendix B | `test_v161`, `test_v1250` |
+| A16 | Code that bypasses the governed path | Public entry points only (`run`, `execute`); `e2a.conformance.check_paths` | Section 4, Section 8.18 | `test_conformance` |
+| A17 | Vendor lock-in | Ports; profiles and bindings (`e2a.bindings`); one contract per port | Section 5; `e2a/bindings.py` (v1.6.0) | `test_neutrality`, `test_port_contract` |
 
 **Table D-2 — AI-specific challenges (probabilistic)**
 
 | # | Challenge | Mechanism | Specified in | Proof |
 |---|---|---|---|---|
-| B1 | An answer its sources do not support | `BaseRAGPipeline.evaluate_answer`; `e2a.evals.grounded` | §8.5 | `test_entry_points` |
-| B2 | Malformed structured output | `schema_errors`; `StructuredOutputInvalid`; `BaseLLMAgentService._format_and_validate_output` | §8.4; `e2a/schema_check.py` (v1.6.1) | `test_v161` |
-| B3 | A low-confidence answer | `BaseAgent._evaluate_output`, minimum confidence, `_fallback` | §8.2 | `test_adaptive_contracts`, `test_v160` |
+| B1 | An answer its sources do not support | `BaseRAGPipeline.evaluate_answer`; `e2a.evals.grounded` | Section 8.5 | `test_entry_points` |
+| B2 | Malformed structured output | `schema_errors`; `StructuredOutputInvalid`; `BaseLLMAgentService._format_and_validate_output` | Section 8.4; `e2a/schema_check.py` (v1.6.1) | `test_v161` |
+| B3 | A low-confidence answer | `BaseAgent._evaluate_output`, minimum confidence, `_fallback` | Section 8.2 | `test_adaptive_contracts`, `test_v160` |
 | B4 | The model refuses | `ModelRefusal`: not failed, not retried, routed to the fallback | `e2a/core.py` (v1.6.0) | `test_v160` |
-| B5 | Prompt injection | `FirewallStage`; `ManagedGuardrailStage` (fails closed); both read every text of the state | §8.7, §11.3 | `test_governance_stages`, `test_v1240`, `test_v1280` |
-| B6 | Sensitive data reaching the model or the user | `FirewallStage(redactions=…)` on the way in; `BaseLLMAgentService._redact_sensitive` on text and parsed output (Luhn and IBAN checks); `RedactionStage` | §8.4, §8.7, §11.3 | `test_governance_stages`, `test_v175`, `test_v1280` |
-| B7 | The model reaches a tool it should not | `ReadAccess` / `ModifyAccess`; tool policy, `ToolDenied`; `MaterialToolRefused` | §6, §8.6, §8.7 | `test_governance_stages`, `test_v161` |
-| B8 | Runaway loops and cost | `TurnBudget`, `BudgetExceeded`; `TokenBudgetStage`; `SpecialistModelBudget`; `DelegatedTurnLimit` | §8.7; `e2a/adaptive.py`, `e2a/agent_invocation.py` | `test_adaptive_contracts`, `test_agent_invocation`, `test_v161` |
-| B9 | The context window and repeated questions | `_manage_context_budget`; `_check_semantic_cache` | §8.4, §9.4 | `smoke_test_llm_service` |
-| B10 | One tenant exhausting the provider quota | Per-tenant permits; throttle lowers the pod share and recovers | §8.4, §11.1 | `test_v161`, `smoke_test_concurrency` |
+| B5 | Prompt injection | `FirewallStage`; `ManagedGuardrailStage` (fails closed); both read every text of the state | Section 8.7, Section 11.3 | `test_governance_stages`, `test_v1240`, `test_v1280` |
+| B6 | Sensitive data reaching the model or the user | `FirewallStage(redactions=…)` on the way in; `BaseLLMAgentService._redact_sensitive` on text and parsed output (Luhn and IBAN checks); `RedactionStage` | Section 8.4, Section 8.7, Section 11.3 | `test_governance_stages`, `test_v175`, `test_v1280` |
+| B7 | The model reaches a tool it should not | `ReadAccess` / `ModifyAccess`; tool policy, `ToolDenied`; `MaterialToolRefused` | Section 6, Section 8.6, Section 8.7 | `test_governance_stages`, `test_v161` |
+| B8 | Runaway loops and cost | `TurnBudget`, `BudgetExceeded`; `TokenBudgetStage`; `SpecialistModelBudget`; `DelegatedTurnLimit` | Section 8.7; `e2a/adaptive.py`, `e2a/agent_invocation.py` | `test_adaptive_contracts`, `test_agent_invocation`, `test_v161` |
+| B9 | The context window and repeated questions | `_manage_context_budget`; `_check_semantic_cache` | Section 8.4, Section 9.4 | `smoke_test_llm_service` |
+| B10 | One tenant exhausting the provider quota | Per-tenant permits; throttle lowers the pod share and recovers | Section 8.4, Section 11.1 | `test_v161`, `smoke_test_concurrency` |
 | B11 | Providers that behave differently | `Message`, `ModelResult`; `capabilities_of`; `check_llm_service`; failure routes | `e2a/llm_types.py`, `e2a/capabilities.py`, `e2a/port_contract.py` (v1.6.0, v1.6.1) | `test_v160`, `test_v161` |
-| B12 | Quality regressions | `e2a.evals` scorers, online evaluators; `ProjectReleaseGate` | §13, §15; `e2a/evals.py` (v1.9.0) | `test_v190`, `test_release_gate` |
+| B12 | Quality regressions | `e2a.evals` scorers, online evaluators; `ProjectReleaseGate` | Section 13, Section 15; `e2a/evals.py` (v1.9.0) | `test_v190`, `test_release_gate` |
 
 **Table D-3 — Where they meet: the model proposes, deterministic code decides and confirms**
 
 | # | Challenge | Mechanism | Specified in | Proof |
 |---|---|---|---|---|
 | C1 | The model chooses an action | `IntentRouter`: rules suggest, trusted bindings dispatch; low confidence clarifies | `e2a/routing.py`; capability declarations guide | `test_adaptive_contracts` |
-| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses; `MODEL_AFTER_APPROVAL` | §8.7, §9.3 | `test_governance_stages`, `test_v1260` |
+| C2 | A material action without consent | `ApprovalStage` → `ApprovalRequired`; the workflow pauses; `MODEL_AFTER_APPROVAL` | Section 8.7, Section 9.3 | `test_governance_stages`, `test_v1260` |
 | C3 | A stale or altered approval | `verify_approval`, `operation_digest` | `e2a/provenance.py`; adaptive compatibility guide | `test_adaptive_contracts` |
-| C4 | Success claimed, not proven | `BaseAgent._confirm` → `PhysicalOutcome` | §4, §8.2, §10.2 | `test_async_access`, `smoke_test_concurrency` |
+| C4 | Success claimed, not proven | `BaseAgent._confirm` → `PhysicalOutcome` | Section 4, Section 8.2, Section 10.2 | `test_async_access`, `smoke_test_concurrency` |
 
 Evidence level: tested contracts of a reference implementation with synthetic data. Where a mechanism needs an adapter (a store, a broker, a model provider), the contract kit proves the adapter's behaviour, not a deployment.
