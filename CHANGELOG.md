@@ -2,9 +2,12 @@
 
 All notable changes to the E2A framework documents and reference code.
 
-## Unreleased
+## v1.30.0 • Hooks require `agent_log`
 
-- **The coding standard names two convention profiles, `e2a-default` and `custom`.** Names follow Python and Java style. A2C removes `prefix-style` in the release after v1.24.0. No code change in this package.
+`e2a-framework` 1.30.0. `e2a-java` stays at 1.29.0 and `e2a-adapters` stays at 1.17.0 (neither changed).
+
+- **Removed: the `messages` alias of the hook output log.** Hooks (`_prepare`, `_apply_policy`, `_evaluate_output`, `_fallback`, `_act`, `_confirm`, `_handle_error` on an agent, and `_handle_error` on a workflow) must declare `agent_log`; declaring `messages` now fails with `TypeError` instead of warning ([ADR 0017](docs/engineering/adr/0017-the-hooks-output-log-is-agent-log.md)). **To upgrade:** rename `messages` to `agent_log` in every hook signature and `super()` call. `_build_messages` and `_dispatch_upstream_call(messages, …)` keep `messages`.
+- **The coding standard names two convention profiles, `e2a-default` and `custom`.** Names follow Python and Java style. A2C removes `prefix-style` in `v1.25.0`. No code change in this package.
 - **`docs/coding-standard.md` names `a2c-framework` `v1.24.0`** as the release that ships the checker in `aidlc-verify`. No code change in this package.
 
 ## v1.29.0 • The hooks' output log is `agent_log`, and a build records its coding convention

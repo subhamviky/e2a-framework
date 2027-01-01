@@ -136,12 +136,12 @@ class Lookup(BaseToolService):
 class Clerk(BaseAgent):
     agent_name = 'clerk'
 
-    def _prepare(self, state, ctx, io_read, messages):
+    def _prepare(self, state, ctx, io_read, agent_log):
         state['found'] = io_read.call('orders', {'id': 1})
 
     def _build_messages(self, state, ctx): return ASK
-    def _evaluate_output(self, response, state, ctx, messages): return 1.0
-    def _fallback(self, state, ctx, messages): return {}
+    def _evaluate_output(self, response, state, ctx, agent_log): return 1.0
+    def _fallback(self, state, ctx, agent_log): return {}
 
 
 def clerk(engine, tool=RuntimeError('no route'), answer=ModelResult(text='ok', usage=Usage(10, 5))):
@@ -205,7 +205,7 @@ def test_emp_050_tracing_never_breaks_a_request(engine):
 
 def test_emp_050_a_pause_for_an_approval_is_no_error():
     class Asks(Clerk):
-        def _prepare(self, state, ctx, io_read, messages): raise DehydrationInterrupt({'approval': 'needed'})
+        def _prepare(self, state, ctx, io_read, agent_log): raise DehydrationInterrupt({'approval': 'needed'})
     engine = Tracer()
     with pytest.raises(DehydrationInterrupt):
         Asks().run({}, {'observability_engine': engine}, tenant_id='t1')

@@ -33,23 +33,23 @@ class Assistant(BaseAgent):
     def __init__(self):
         self.seen_prompt, self.policy_ran = None, False
 
-    def _prepare(self, state, ctx, io_read, messages):
+    def _prepare(self, state, ctx, io_read, agent_log):
         state["fact"] = io_read.call("lookup", {})["answer"]
 
-    def _apply_policy(self, state, ctx, messages):
+    def _apply_policy(self, state, ctx, agent_log):
         self.policy_ran = True
 
     def _build_messages(self, state, ctx):
         self.seen_prompt = state["query"]
         return [{"role": "user", "content": state["query"]}]
 
-    def _evaluate_output(self, response, state, ctx, messages):
+    def _evaluate_output(self, response, state, ctx, agent_log):
         return 1.0
 
-    def _fallback(self, state, ctx, messages):
+    def _fallback(self, state, ctx, agent_log):
         return {"text": ""}
 
-    def _handle_error(self, error, state, ctx, messages, failed_keys):
+    def _handle_error(self, error, state, ctx, agent_log, failed_keys):
         state.setdefault("errors", []).append(str(error))
 
 

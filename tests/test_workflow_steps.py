@@ -86,7 +86,7 @@ class Flow(BaseWorkflow):
     def _requires_idempotency_claim(self, state, ctx):
         return state["intent"] == "PAY"
 
-    def _handle_error(self, error, state, ctx, messages):
+    def _handle_error(self, error, state, ctx, agent_log):
         state.setdefault("errors", []).append(str(error))
 
 

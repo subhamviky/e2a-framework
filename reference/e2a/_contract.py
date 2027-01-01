@@ -10,8 +10,8 @@ import inspect
 import warnings
 from typing import Any, Callable, Dict
 
-# v1.29.0: hook parameters that have a clearer name. The old name works for one release and warns
-RENAMED = {'messages': 'agent_log'}     # the agent's output log; `messages` also means the prompt sent to a model
+# v1.30.0: the 'messages' alias was removed; hooks declare 'agent_log'
+RENAMED: Dict[str, str] = {}
 
 
 def optional_port(fn: Callable) -> Callable:
