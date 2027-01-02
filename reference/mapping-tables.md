@@ -3,6 +3,7 @@
 ## The 10-Layer Clean Architecture Mapping
 
 > Engineering responsibilities persist across runtimes, while architectural boundaries, implementation mechanisms and operational guarantees evolve. Each row is a *correspondence of responsibility*, not an equivalence of technology; the [architecture journey](../docs/architecture-journey/README.md) says where each one stops.
+> A walk-through that starts from the agentic artifact and names the enterprise frameworks this draws on: [From Enterprise Business-Entity Frameworks to Agentic AI](https://github.com/subhamviky/subhamviky/blob/main/docs/enterprise-engineering-to-agentic-architecture.md).
 
 | Architectural Layer | Managed enterprise framework | Spring Boot | FastAPI / Python | E2A Agent |
 |---|---|---|---|---|
@@ -11,11 +12,11 @@
 | **Business logic** | Behavior implementation | `@Service` class | Concrete service class | Agent class + LLM calls |
 | **Callable operation** | Business-object action | `@Transactional` method | Route handler function | `AgentTool` / MCP Tool |
 | **Auto quality gate** | Validation (refuses a change; a derivation rule derives values and is not a gate) | Spring `@Aspect` / AOP | Middleware / decorator | `CriticAgent` |
-| **Exposure layer** | OData Service Binding | `@RestController` | `FastAPI APIRouter` | `/workflow` endpoint |
+| **Exposure layer** | API exposure (OData service binding) | `@RestController` | `FastAPI APIRouter` | `/workflow` endpoint |
 | **Async events** | Application events inside one system; durable delivery between systems needs asynchronous remote calls or a message broker | Spring Kafka `@KafkaListener` | SQS worker / consumer | Broker and idempotent consumer |
 | **Observability** | Application log and runtime monitoring (static code checks belong with CI quality gates, not observability) | Micrometer + Actuator | structlog + OTel + CloudWatch | `observability/` module |
-| **Governance** | Authorization Objects + Validations | Spring Security + `@Validated` | `policies/` YAML + OPA | CriticAgent SLO gate + policy engine |
-| **Deployment** | Change transport with approval gates | Docker + Helm + kubectl | ECS Fargate + GitHub Actions | GitHub Actions → ECR → ECS deploy |
+| **Governance** | Permission model and business-rule checks (authorization objects, validations) | Spring Security + `@Validated` | `policies/` YAML + OPA | CriticAgent SLO gate + policy engine |
+| **Deployment** | Controlled promotion of changes between environments, with approval gates (change transport) | Docker + Helm + kubectl | ECS Fargate + GitHub Actions | GitHub Actions → ECR → ECS deploy |
 
 ## Agent Architecture Detail
 
@@ -30,7 +31,7 @@
 | `FinanceAgent` | Inherited class — evaluateRisk | Concrete behavior implementation — approval/validation | Risk scoring, approval gates, escalation routing |
 | `CriticAgent` | Validation class | Post-save derivation rule | Auto-triggered groundedness scoring; SLO >= 0.85 enforced |
 | `Steps / Route` | Workflow dispatcher | Derivation rules + actions sequence | Conditional routing between agents using workflow state |
-| `FastAPI APIRouter` | Service binding | Service Definition + Binding | Exposes agent workflow as OData-equivalent HTTP endpoint |
+| `FastAPI APIRouter` | Service binding | API contract and exposure (service definition and binding) | Exposes agent workflow as OData-equivalent HTTP endpoint |
 
 ## RAG Pipeline Mapping
 
@@ -53,7 +54,7 @@
 | `tools/check_stock.py` | Inherited class — read | Function (read-only, no side effects): `checkStock()` | Inventory read — deterministic, no side effects |
 | `tools/risk_score.py` | Utility class — evaluation | Function (read-only, no side effects): `evaluateRisk()` | Risk scoring — returns recommendation, no write |
 | `tools/open_case.py` | Inherited class — write | Action: `openCase()` | Case creation with SLA assignment and idempotency |
-| FastAPI tool router | Facade class | Service Definition + Binding | Aggregates all tool endpoints under one API surface |
+| FastAPI tool router | Facade class | API contract and exposure (service definition and binding) | Aggregates all tool endpoints under one API surface |
 
 ## Cloud Platform Portability
 
