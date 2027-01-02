@@ -6,7 +6,7 @@ Documents [1](01-invariants-across-runtimes.md) and [2](02-deterministic-to-prob
 
 ## 1. The foundation
 
-My engineering background is in enterprise production systems, including nearly a decade of ownership of a shared charge-calculation platform. In that work the problems were business-process problems before they were technology problems: a charge must be calculated once and correctly, an adjustment must be controlled, settlement must agree with what was charged, and a difference must be found and explained. Much of the work ran in the background and was decoupled from its callers with asynchronous remote calls, and it was operated, monitored and recovered in production.
+My engineering background is in enterprise production systems, including over a decade (since 2015) of ownership of a shared charge-calculation platform. In that work the problems were business-process problems before they were technology problems: a charge must be calculated once and correctly, an adjustment must be controlled, settlement must agree with what was charged, and a difference must be found and explained. Much of the work ran in the background and was decoupled from its callers with asynchronous remote calls, and it was operated, monitored and recovered in production.
 
 None of that is specific to one vendor. The cloud-native versions of these concerns (queues, jobs, schedulers, replicas, locks, traces, pipelines) have counterparts I could recognize and test, rather than learn from nothing. What I had to learn was the *new* part: what each mechanism guarantees and what it does not. The operational table also covers mechanisms I know from public documentation rather than from operating them; it says "enterprise-runtime mechanism", not "my experience", for those.
 
