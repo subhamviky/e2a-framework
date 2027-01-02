@@ -1,5 +1,7 @@
 # E2A Mapping Tables
 
+> **Provenance of the first four tables** (10-layer mapping, agent detail, RAG pipeline, tool calls). They were written for the reference stack of the original [order-to-cash spike](https://github.com/subhamviky/order-to-cash-agentic-ai/tree/spike/v1-original) (tag `spike-v1`), where `RouterAgent`, `CriticAgent`, `rag/` and `tools/` exist. Component names in those tables refer to the spike. The current runtime is the `e2a` package in `reference/e2a`, described in the [design documents](../docs/design/).
+
 ## The 10-Layer Clean Architecture Mapping
 
 > Engineering responsibilities persist across runtimes, while architectural boundaries, implementation mechanisms and operational guarantees evolve. Each row is a *correspondence of responsibility*, not an equivalence of technology; the [architecture journey](../docs/architecture-journey/README.md) says where each one stops.
